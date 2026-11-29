@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using RpdFos.Help;
 using RpdFos.Manuals;
 using Xunit;
@@ -137,6 +138,37 @@ public sealed class ManualsTests : IDisposable
     [InlineData("admin-audit")]
     public void Sysadmin_manual_has_section(string anchor) =>
         Assert.Contains(Manual.Load(Path.Combine(Manuals(), "sysadmin.md")).Headings, h => h.Anchor == anchor);
+
+    // ПМИ (B13): у каждого испытания — проверяемое требование, критерий, шаги с ожидаемым результатом; каждое требование
+    // проверяется хотя бы одним испытанием. Иначе прогон испытаний не даёт вывода по требованию.
+    [Fact]
+    public void Test_program_has_requirement_criterion_and_steps_in_every_test()
+    {
+        var text = File.ReadAllText(Path.Combine(Manuals(), "pmi.md")).ReplaceLineEndings("\n");
+        var requirements = Regex.Matches(text, @"^(Т\d+)\. ", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(requirements.Distinct(), requirements);
+
+        var tests = Regex.Split(text, @"^### ", RegexOptions.Multiline).Where(s => s.StartsWith("Методика испытания И")).ToList();
+        var problems = new List<string>();
+        var tested = new HashSet<string>();
+        foreach (var test in tests)
+        {
+            var title = test[..test.IndexOf('\n')];
+            var checks = Regex.Match(test, @"^Проверяемое требование: (Т\d+)\.$", RegexOptions.Multiline);
+            if (!checks.Success) problems.Add($"{title}: нет строки «Проверяемое требование: Т<n>.»");
+            else if (!requirements.Contains(checks.Groups[1].Value)) problems.Add($"{title}: требования {checks.Groups[1].Value} нет в разделе 3");
+            else tested.Add(checks.Groups[1].Value);
+            if (!test.Contains("\nКритерий соответствия: ")) problems.Add($"{title}: нет критерия соответствия");
+            var steps = Regex.Matches(test, @"^Шаг \d+", RegexOptions.Multiline).Count;
+            if (steps == 0) problems.Add($"{title}: нет шагов");
+            if (Regex.Matches(test, @"^Ожидаемый результат: ", RegexOptions.Multiline).Count < steps)
+                problems.Add($"{title}: не у каждого шага есть ожидаемый результат");
+        }
+        problems.AddRange(requirements.Except(tested).Select(r => $"{r}: нет испытания"));
+
+        Assert.NotEmpty(tests);
+        Assert.Empty(problems);
+    }
 
     [Fact]
     public void Correct_manual_passes()
