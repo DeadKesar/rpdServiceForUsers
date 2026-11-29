@@ -3,6 +3,7 @@
     <Project Path="src/DisciplineDataExtractor/DisciplineDataExtractor.csproj" />
     <Project Path="src/RpdFos.Api/RpdFos.Api.csproj" />
     <Project Path="src/RpdFos.Core/RpdFos.Core.csproj" />
+    <Project Path="src/RpdFos.Help/RpdFos.Help.csproj" />
     <Project Path="src/RpdFos.Web/RpdFos.Web.csproj" />
   </Folder>
   <Folder Name="/tests/">

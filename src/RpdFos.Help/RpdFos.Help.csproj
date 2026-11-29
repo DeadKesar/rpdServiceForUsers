@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Руководства пользователей из Markdown docs/manuals (этап 8, B9, B12): разбор, проверка якорей и ссылок, HTML разделов.
+       Общая для справки «?» хоста (страницы /help) и для сборки PDF (tools/RpdFos.Manuals): нумерация разделов и рисунков одна. -->
+  <ItemGroup>
+    <!-- Markdown → HTML, BSD-2-Clause. -->
+    <PackageReference Include="Markdig" Version="1.6.0" />
+  </ItemGroup>
+
+</Project>

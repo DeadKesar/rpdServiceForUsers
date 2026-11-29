@@ -8,8 +8,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Markdown → HTML, BSD-2-Clause. -->
-    <PackageReference Include="Markdig" Version="1.6.0" />
+    <!-- Разбор и HTML руководств — общий со справкой «?» хоста (B12). -->
+    <ProjectReference Include="..\..\src\RpdFos.Help\RpdFos.Help.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Номера страниц оглавления берутся из закладок собранного PDF; Apache-2.0, та же версия, что в тестах. -->
     <PackageReference Include="PdfPig" Version="0.1.16" />
   </ItemGroup>

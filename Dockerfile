@@ -9,11 +9,14 @@ WORKDIR /src
 COPY global.json Directory.Build.props Directory.Build.targets ./
 COPY src/DisciplineDataExtractor/DisciplineDataExtractor.csproj src/DisciplineDataExtractor/
 COPY src/RpdFos.Core/RpdFos.Core.csproj src/RpdFos.Core/
+COPY src/RpdFos.Help/RpdFos.Help.csproj src/RpdFos.Help/
 COPY src/RpdFos.Web/RpdFos.Web.csproj src/RpdFos.Web/
 COPY src/RpdFos.Api/RpdFos.Api.csproj src/RpdFos.Api/
 RUN dotnet restore src/RpdFos.Api/RpdFos.Api.csproj
 
 COPY src/ src/
+# Руководства — для справки «?»: хост собирает из них страницы /help (этап 8, B12).
+COPY docs/manuals/ docs/manuals/
 RUN dotnet publish src/RpdFos.Api/RpdFos.Api.csproj -c Release --no-restore -o /app
 # Клиент (Blazor WebAssembly) публикуется отдельно, и его файлы заменяют wwwroot хоста. При публикации через хост SDK не
 # заменяет заготовки index.html (имя скрипта Blazor с хешем, importmap), и страница открывается пустой. Если заготовка

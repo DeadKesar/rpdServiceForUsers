@@ -5,6 +5,8 @@ using System.Text.Json;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Outline;
 
+using RpdFos.Help;
+
 namespace RpdFos.Manuals;
 
 /// <summary>

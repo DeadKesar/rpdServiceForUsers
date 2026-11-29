@@ -13,9 +13,14 @@
         button { margin-top: 16px; padding: 8px 16px; }
         .err { color: #b00020; }
         .ok { color: #1b5e20; }
+        .help { position: fixed; top: 12px; right: 16px; width: 28px; height: 28px; line-height: 28px; text-align: center;
+                border: 1px solid #6c757d; border-radius: 50%; color: #6c757d; text-decoration: none; }
     </style>
 </head>
 <body>
+    @* «?» — тот же раздел руководства, что выбрала бы шапка клиента (этап 8, B12): карта одна, RpdFos.Web.Help.HelpMap. *@
+    <a class="help" href="@RpdFos.Web.Help.HelpMap.For(Context.Request.Path.Value ?? "/", _ => false).Url" target="_blank" rel="noopener"
+       title="Справка по этой странице" aria-label="Справка по этой странице">?</a>
     @RenderBody()
 </body>
 </html>

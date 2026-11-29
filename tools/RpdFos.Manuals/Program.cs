@@ -1,3 +1,4 @@
+using RpdFos.Help;
 using RpdFos.Manuals;
 
 // dotnet run --project tools/RpdFos.Manuals             — проверить руководства и собрать PDF в out/manuals

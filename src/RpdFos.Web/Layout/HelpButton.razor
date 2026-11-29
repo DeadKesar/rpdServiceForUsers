@@ -1,0 +1,28 @@
+@using System.Security.Claims
+@using RpdFos.Web.Help
+@implements IDisposable
+@inject NavigationManager Navigation
+
+@* Кнопка «?» шапки (этап 8, B12; FR-HLP-02): раздел руководства для открытой страницы и ролей — в новой вкладке, чтобы не
+   терять введённое. Раздел выбирает HelpMap. *@
+<a class="btn btn-outline-secondary btn-sm rounded-circle" style="flex: none; width: 2rem; text-decoration: none" href="@Section.Url" target="_blank"
+   rel="noopener" title="Справка по этой странице" aria-label="Справка по этой странице">?</a>
+
+@code {
+    [CascadingParameter] private Task<AuthenticationState>? AuthState { get; set; }
+
+    private ClaimsPrincipal user = new(new ClaimsIdentity());
+
+    private HelpSection Section => HelpMap.For(Navigation.ToBaseRelativePath(Navigation.Uri), user.IsInRole);
+
+    protected override void OnInitialized() => Navigation.LocationChanged += OnLocationChanged;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (AuthState is not null) user = (await AuthState).User;
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Navigation.LocationChanged -= OnLocationChanged;
+}

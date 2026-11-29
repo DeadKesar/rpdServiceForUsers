@@ -146,6 +146,7 @@ builder.Services.AddProblemDetails(o => o.CustomizeProblemDetails = ProblemTitle
 builder.Services.AddExceptionHandler<ConcurrencyExceptionHandler>();
 
 builder.Services.AddCarter();
+builder.Services.AddSingleton(new RpdFos.Api.Features.Help.HelpPages()); // справка «?»: руководства из папки manuals вывода сборки
 builder.Services.AddOpenApi();
 
 // Фоновые задачи — Hangfire: хранилище в той же PostgreSQL, отдельная схема hangfire.

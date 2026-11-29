@@ -1,3 +1,4 @@
+using RpdFos.Help;
 using RpdFos.Manuals;
 using Xunit;
 

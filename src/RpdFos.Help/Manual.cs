@@ -6,7 +6,7 @@ using Markdig.Renderers.Html;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 
-namespace RpdFos.Manuals;
+namespace RpdFos.Help;
 
 /// <summary>Заголовок руководства: уровень 2 или 3, номер («2.1.»), текст и постоянный якорь.</summary>
 public sealed record ManualHeading(int Level, string Number, string Title, string Anchor)
@@ -69,16 +69,21 @@ public sealed partial class Manual
 
     /// <summary>Тело руководства без заголовка первого уровня: разделы с номерами и якорями, снимки с подписями.</summary>
     /// <param name="image">Адрес снимка в странице по пути из Markdown.</param>
-    public string ToHtml(Func<string, string> image)
+    /// <param name="link">Адрес ссылки по адресу из Markdown; без него ссылки остаются как в файле.</param>
+    public string ToHtml(Func<string, string> image, Func<string, string>? link = null)
     {
         // Подготовка меняет документ, поэтому он собирается из файла заново: вызов повторяемый.
         var copy = new Manual(Path);
-        copy.Prepare(image);
+        copy.Prepare(image, link);
         return copy.document.ToHtml(Pipeline);
     }
 
-    private void Prepare(Func<string, string> image)
+    private void Prepare(Func<string, string> image, Func<string, string>? link)
     {
+        if (link is not null)
+            foreach (var reference in Links(images: false).Where(l => l.Url is not null).ToList())
+                reference.Url = link(reference.Url!);
+
         var headings = new Queue<ManualHeading>(Headings);
         var figure = 0;
         foreach (var block in document.ToList())

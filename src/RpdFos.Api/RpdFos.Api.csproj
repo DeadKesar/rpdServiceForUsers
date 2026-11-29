@@ -19,6 +19,11 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\RpdFos.Core\RpdFos.Core.csproj" />
+    <ProjectReference Include="..\RpdFos.Help\RpdFos.Help.csproj" />
     <ProjectReference Include="..\RpdFos.Web\RpdFos.Web.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Справка «?» (этап 8, B12): руководства и снимки — в папку manuals вывода и публикации; страницы собирает хост. -->
+    <None Include="..\..\docs\manuals\**\*" LinkBase="manuals" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
