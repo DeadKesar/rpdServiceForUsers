@@ -144,7 +144,7 @@
 | NFR-PER-09 | MVP | нет — решения нет | — | Нет полнотекстового поиска (FR-SEA-01) |
 | NFR-SUP-01 | MVP | сделано иначе | 17 модулей Carter `Features/<Область>`; правила домена — в `RpdFos.Core` | Проекты Core / Api / Web вместо Api / Domain / Infrastructure / BlazorClient / Shared (`CLAUDE.md`, таблица отступлений) |
 | NFR-SUP-02 | MVP | частично | OpenAPI и Swagger UI (`Program.cs`); `HostingSetupTests` | Только в Development (этап 8, B4); описаний, примеров и ответов-ошибок нет — только теги |
-| NFR-SUP-03 | MVP | замер — A3 | Юнит-тесты `tests/RpdFos.Api.Tests/Documents`, `DocumentTypes` | Покрытие ядра не замерялось |
+| NFR-SUP-03 | MVP | сделано | Юнит- и интеграционные тесты `tests/RpdFos.Api.Tests` (`Documents`, `DocumentTypes`, `Printing`, `Integration`); `coverlet` 10.1.1 | Без автогенерированных миграций: 91,3% строк (79,5% ветвей, 98,2% методов) всем набором; только юнит-тесты без БД — 51,1% (EF-сервисы переходов, аудита и импорта проверяются в Testcontainers) |
 | NFR-SUP-04 | MVP | сделано | Интеграционные тесты на PostgreSQL в Testcontainers: `FosCycleApiTests`, `DocumentApprovalApiTests`, `DocxGenerationTests` | Сценарий покрыт по участкам, одного сквозного теста нет |
 | NFR-SUP-05 | MVP | нет — решения нет | Встроенный `ILogger` (консоль), журналы контейнеров | Serilog и отдельного приёмника критических событий нет; в задании этапа 8 — «вне этапа» |
 | NFR-SUP-06 | MVP | частично | `appsettings*.json`, переменные окружения, `deploy/.env.example`; проверка настроек `RpdFos.Manuals -- --check`, `StandFilesTests` | Часть пределов — константы: 10 МБ в клиенте, 2 МБ на рисунок; срок токена — в коде (шаг B7 этапа 8.1); ревизия — A3 |
