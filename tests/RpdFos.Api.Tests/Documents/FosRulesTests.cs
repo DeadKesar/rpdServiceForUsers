@@ -336,12 +336,15 @@ public class FosRulesTests
             { "means_type": "test", "title": "Тест", "criteria": "<p>&nbsp;</p>" },
             { "means_type": "essay", "title": "Реферат", "criteria": "<p>Оценка «отлично» — тема раскрыта.</p>" },
             { "means_type": "project", "title": "Проект", "criteria": "<table><tr><td>5</td></tr></table>" },
-            { "means_type": "case_study", "title": "Кейс" }
+            { "means_type": "case_study", "title": "Кейс" },
+            { "means_type": "oral_survey", "title": "Опрос", "criteria": "<table><tbody><tr><td>&nbsp;</td></tr></tbody></table>" },
+            { "means_type": "presentation", "title": "Доклад", "criteria": "<p><img src=\"/api/images/3f2b8c1e-6d4a-4f0e-9b7a-1c2d3e4f5a6b\"></p>" }
             """;
 
         var issues = Run(rule, Fos(means: means)).Where(i => i.Path.StartsWith("/evaluation_means")).ToList();
 
-        Assert.Equal(["/evaluation_means/0/criteria", "/evaluation_means/3/criteria"], issues.Select(i => i.Path));
+        Assert.Equal(["/evaluation_means/0/criteria", "/evaluation_means/3/criteria", "/evaluation_means/4/criteria"],
+            issues.Select(i => i.Path));
         Assert.Equal("У оценочного средства «Тест» не заполнены критерии оценок", issues[0].Message);
     }
 

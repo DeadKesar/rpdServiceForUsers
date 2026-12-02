@@ -777,6 +777,7 @@ else
             ViewerId = details.ViewerId, AddComment = AddCommentAsync, ResolveComment = ResolveCommentAsync,
             RenumberBank = details.Editable ? RenumberBankAsync : null,
             SuggestMeans = details.Editable ? SuggestMeansAsync : null,
+            Confirm = (text, heading, danger) => confirm.AskAsync(text, heading, danger),
             Defaults = details.TemplateDefaults is { } defaults ? JsonNode.Parse(defaults.GetRawText()) as JsonObject : null,
             CorrectPlan = details.Actions.CorrectPlan, Corrections = details.PlanCorrections ?? [],
             PlanFieldChanged = () => _ = InvokeAsync(SavePlanCorrectionAsync),

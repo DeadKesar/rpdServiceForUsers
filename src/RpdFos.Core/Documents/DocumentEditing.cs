@@ -222,6 +222,7 @@ public sealed class DocumentEditing(
         db.DocumentTemplates.IgnoreQueryFilters().Where(t => t.Id == document.TemplateId).Select(t => t.Schema).SingleAsync(ct);
 
     // Строки с x-ui-widget: richtext — через санитайзер (NFR-SEC-10); клиенту не доверяем.
+    // Записи методических указаний (x-ui-widget: guideline) без текста и ссылки равны отсутствию и не сохраняются.
     private JsonNode? Sanitize(JsonNode? node, JsonElement schema, JsonElement root, int depth, Func<Guid, bool> keepImage)
     {
         if (node is null || depth > 16) return node;
@@ -229,12 +230,27 @@ public sealed class DocumentEditing(
             widget.GetString() == "richtext")
             return sanitizer.Sanitize(text, keepImage);
         if (node is JsonObject o && schema.TryGetProperty("properties", out var props))
+        {
+            var removed = false;
             foreach (var p in props.EnumerateObject())
             {
                 var childRoot = root;
                 if (o[p.Name] is { } child && SchemaInspector.Deref(p.Value, ref childRoot, registry.FindSchema) is { } childSchema)
-                    o[p.Name] = Sanitize(child.DeepClone(), childSchema, childRoot, depth + 1, keepImage);
+                {
+                    var sanitized = Sanitize(child.DeepClone(), childSchema, childRoot, depth + 1, keepImage);
+                    if (sanitized is not null) o[p.Name] = sanitized;
+                    else
+                    {
+                        o.Remove(p.Name);
+                        removed = true;
+                    }
+                }
             }
+            if (schema.TryGetProperty("x-ui-widget", out var objWidget) && objWidget.GetString() == "guideline" &&
+                DocumentValidator.IsEmptyGuideline(o))
+                return null;
+            if (removed && o.Count == 0 && depth > 0) return null;
+        }
         if (node is JsonArray a && schema.TryGetProperty("items", out var items))
         {
             var itemsRoot = root;

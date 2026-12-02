@@ -165,4 +165,62 @@ public class DocumentValidatorTests
     private static IReadOnlyList<DocumentValidationError> Validate(string schema, string payload, ValidationMode mode,
         string target = DocumentStatuses.UnderReview) =>
         Validator.Validate(schema, JsonDocument.Parse(payload).RootElement, mode, target);
+
+    [Theory]
+    [InlineData("<p><br></p>")]
+    [InlineData("<p>&nbsp;</p>")]
+    [InlineData("<table><tbody><tr><td>&nbsp;</td><td><br></td></tr></tbody></table>")]
+    public void Empty_required_rich_text_is_treated_as_missing(string html)
+    {
+        var fos = Registry.Get(DocumentTypeRegistry.Fos).SchemaJson;
+        var payload = $$"""
+            { "task_bank": [ { "group": "Г1", "kind": "questions", "control_form": "intermediate", "tasks": [ { "number": 1, "text": {{JsonSerializer.Serialize(html)}} } ] } ] }
+            """;
+
+        var errors = Validate(fos, payload, ValidationMode.Submit)
+            .Where(e => e.Path == "/task_bank/0/tasks/0/text").ToList();
+
+        Assert.Equal([new DocumentValidationError("/task_bank/0/tasks/0/text", "Обязательное поле не заполнено")], errors);
+    }
+
+    [Fact]
+    public void Required_rich_text_with_image_alone_passes()
+    {
+        var fos = Registry.Get(DocumentTypeRegistry.Fos).SchemaJson;
+        const string payload = """
+            { "task_bank": [ { "group": "Г1", "kind": "questions", "control_form": "intermediate", "tasks": [ { "number": 1, "text": "<p><img src=\"/api/images/3f2b8c1e-6d4a-4f0e-9b7a-1c2d3e4f5a6b\"></p>" } ] } ] }
+            """;
+
+        var errors = Validate(fos, payload, ValidationMode.Submit)
+            .Where(e => e.Path.StartsWith("/task_bank/0/tasks/0", StringComparison.Ordinal));
+
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void Rich_text_min_length_is_checked_by_plain_text_not_markup()
+    {
+        // Разметка больше 50 символов, но простого текста меньше 50 — ошибка minLength.
+        var shortWithMarkup = Validate(Rpd,
+            """{ "goals_and_objectives": { "goals": "<p><strong>Коротко</strong></p><p><br></p><p><br></p><p><br></p><p><br></p>", "objectives": ["Задача дисциплины достаточно длинная"] } }""",
+            ValidationMode.Submit);
+
+        Assert.Contains(new DocumentValidationError("/goals_and_objectives/goals",
+            "Слишком короткий текст: нужно не меньше 50 символов"), shortWithMarkup);
+
+        // Пустой форматированный текст в обязательном поле с minLength — «Обязательное поле не заполнено».
+        var emptyRich = Validate(Rpd,
+            """{ "goals_and_objectives": { "goals": "<p><br></p>", "objectives": ["Задача дисциплины достаточно длинная"] } }""",
+            ValidationMode.Submit);
+
+        Assert.Contains(new DocumentValidationError("/goals_and_objectives/goals", "Обязательное поле не заполнено"), emptyRich);
+        Assert.DoesNotContain(emptyRich, e => e.Path == "/goals_and_objectives/goals" && e.Message.StartsWith("Слишком короткий", StringComparison.Ordinal));
+
+        // Ровно 50 символов текста внутри тегов — проходит.
+        var ok = Validate(Rpd,
+            $$"""{ "goals_and_objectives": { "goals": "<p><strong>{{new string('а', 50)}}</strong></p>", "objectives": ["Задача дисциплины достаточно длинная"] } }""",
+            ValidationMode.Submit).Where(e => e.Path.StartsWith("/goals_and_objectives"));
+
+        Assert.Empty(ok);
+    }
 }

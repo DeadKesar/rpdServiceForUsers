@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Net;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using RpdFos.Core.Data.Entities;
@@ -68,13 +67,6 @@ internal static partial class FosContent
         _ => type
     };
 
-    /// <summary>Текст форматированного поля без разметки; <paramref name="hasMedia"/> — в нём есть таблица или рисунок.</summary>
-    public static string PlainText(string? html, out bool hasMedia)
-    {
-        hasMedia = html is not null && Media().IsMatch(html);
-        return html is null ? "" : WebUtility.HtmlDecode(Tags().Replace(html, " ")).Replace(' ', ' ').Trim();
-    }
-
     public static string? Text(JsonNode? node) =>
         node is JsonValue v && v.TryGetValue(out string? s) && !string.IsNullOrWhiteSpace(s) ? s : null;
 
@@ -90,12 +82,6 @@ internal static partial class FosContent
     public static string Enumerate(IReadOnlyList<int> numbers, int limit = 8) => numbers.Count <= limit
         ? string.Join(", ", numbers)
         : $"{string.Join(", ", numbers.Take(limit))} и ещё {numbers.Count - limit}";
-
-    [GeneratedRegex("<[^>]+>")]
-    private static partial Regex Tags();
-
-    [GeneratedRegex("<(img|table)\\b", RegexOptions.IgnoreCase)]
-    private static partial Regex Media();
 }
 
 /// <summary>
@@ -369,7 +355,7 @@ public sealed class FosRegulationThresholds : IValidationRule
 
         var means = (payload?["evaluation_means"] as JsonArray ?? []).ToList();
         for (var i = 0; i < means.Count; i++)
-            if (FosContent.PlainText(FosContent.Text(means[i]?["criteria"]), out var media).Length == 0 && !media)
+            if (RichTextSanitizer.IsEmpty(FosContent.Text(means[i]?["criteria"])))
                 yield return new($"/evaluation_means/{i}/criteria",
                     $"У оценочного средства «{FosContent.Text(means[i]?["title"]) ?? "без названия"}» не заполнены критерии оценок");
     }

@@ -40,7 +40,7 @@
                 @foreach (var property in Properties)
                 {
                     <SchemaField Context="Context" Schema="property.Schema" Parent="Node" Key="@property.Name"
-                                 Path="@($"{Path}/{property.Name}")" EnsureParent="AttachNode" Nested="true" />
+                                 Path="@($"{Path}/{property.Name}")" EnsureParent="AttachNode" DetachIfEmpty="DetachNode" Nested="true" />
                 }
             </fieldset>
         }
@@ -58,7 +58,8 @@
                         <span class="badge text-bg-warning ms-1" title="@Context.CorrectionInfo(Path)">@mark</span>
                     }
                 </label>
-                <ScalarInput Context="Context" Schema="Schema" Parent="Parent" Key="@Key" Path="@Path" EnsureParent="EnsureParent" />
+                <ScalarInput Context="Context" Schema="Schema" Parent="Parent" Key="@Key" Path="@Path"
+                             EnsureParent="EnsureParent" DetachIfEmpty="DetachIfEmpty" />
                 @if (Hint is not null)
                 {
                     <div class="form-text">@Hint</div>
@@ -91,6 +92,18 @@
         }
     }
 
+    // Пустой вложенный объект (начатая и стёртая запись методических указаний) открепляется от содержимого, не мешая отправке.
+    private void DetachNode()
+    {
+        if (!Nested || Value is not JsonObject node || node.Count > 0) return;
+        pending = node;
+        if (Parent is JsonObject o)
+        {
+            o.Remove(Key);
+            if (o.Count == 0) DetachIfEmpty?.Invoke();
+        }
+    }
+
     private IEnumerable<(string Name, JsonElement Schema)> Properties =>
         Schema.TryGetProperty("properties", out var props)
             ? props.EnumerateObject().Select(p => (p.Name, Context.Resolve(p.Value)))
@@ -104,6 +117,7 @@
         [nameof(Key)] = Key,
         [nameof(Path)] = Path,
         [nameof(Label)] = Label,
-        [nameof(EnsureParent)] = EnsureParent
+        [nameof(EnsureParent)] = EnsureParent,
+        [nameof(DetachIfEmpty)] = DetachIfEmpty
     };
 }

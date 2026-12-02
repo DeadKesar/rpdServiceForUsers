@@ -207,4 +207,33 @@ public class RichTextSanitizerTests
 
         Assert.Equal(once, Sanitizer.Sanitize(once));
     }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("<p><br></p>")]
+    [InlineData("<p>&nbsp;</p><p>&nbsp; </p>")]
+    [InlineData("<ul><li><br></li></ul>")]
+    [InlineData("<table><tbody><tr><td>&nbsp;</td><td><br></td></tr></tbody></table>")]
+    [InlineData("<script>alert(1)</script><p><br></p>")]
+    public void Empty_rich_text_has_no_text_or_image(string? html)
+    {
+        Assert.Equal("", RichTextSanitizer.PlainText(html, out var hasImage));
+        Assert.False(hasImage);
+        Assert.True(RichTextSanitizer.IsEmpty(html));
+    }
+
+    [Fact]
+    public void Plain_text_strips_markup_and_detects_images()
+    {
+        var text = RichTextSanitizer.PlainText("<p><strong>При</strong>вет &amp; мир</p><p>Вторая<br>строка</p>", out var hasTextImage);
+        Assert.Equal("Привет & мир Вторая строка", text);
+        Assert.False(hasTextImage);
+
+        var imageOnly = RichTextSanitizer.PlainText("<p><img src=\"/api/images/3f2b8c1e-6d4a-4f0e-9b7a-1c2d3e4f5a6b\"></p>", out var hasImage);
+        Assert.Equal("", imageOnly);
+        Assert.True(hasImage);
+        Assert.False(RichTextSanitizer.IsEmpty("<p><img src=\"/api/images/3f2b8c1e-6d4a-4f0e-9b7a-1c2d3e4f5a6b\"></p>"));
+    }
 }

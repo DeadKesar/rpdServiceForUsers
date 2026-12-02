@@ -32,7 +32,7 @@ public static class DocumentSubmission
                     !section.TryGetProperty("x-visible-if", out _))
                     continue;
                 if (!ConditionalSections.IsVisible(section, semesters)) hidden.Add(p.Name);
-                else if (!payload.TryGetProperty(p.Name, out var value) || IsEmpty(value))
+                else if (!payload.TryGetProperty(p.Name, out var value) || IsEmpty(value, section, root, resolve))
                     errors.Add(new DocumentValidationError($"/{p.Name}", EmptyVisibleSection));
             }
 
@@ -51,14 +51,46 @@ public static class DocumentSubmission
     /// <summary>Раздел (первый сегмент пути) ошибки.</summary>
     public static string Section(string path) => path.TrimStart('/').Split('/')[0];
 
-    // Запись — элемент списка или заполненное поле раздела-объекта.
-    public static bool IsEmpty(JsonElement value) => value.ValueKind switch
+    // Запись — элемент списка или заполненное поле раздела-объекта; у форматированного текста пустотой считается
+    // отсутствие текста и рисунков (пустые абзацы, пустая таблица, пробелы).
+    public static bool IsEmpty(JsonElement value) => IsEmpty(value, null, null, null);
+
+    public static bool IsEmpty(JsonElement value, JsonElement? schema, JsonElement? root, Func<string, JsonElement?>? resolve)
     {
-        JsonValueKind.Array => value.GetArrayLength() == 0,
-        JsonValueKind.Object => !value.EnumerateObject().Any(p => p.Value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)
-            && !(p.Value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(p.Value.GetString()))
-            && !(p.Value.ValueKind == JsonValueKind.Array && p.Value.GetArrayLength() == 0)),
-        JsonValueKind.String => string.IsNullOrWhiteSpace(value.GetString()),
-        _ => value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
-    };
+        if (schema is { ValueKind: JsonValueKind.Object } s && s.TryGetProperty("x-ui-widget", out var widget) &&
+            widget.ValueKind == JsonValueKind.String && widget.GetString() == "richtext" && value.ValueKind == JsonValueKind.String)
+            return RichTextSanitizer.IsEmpty(value.GetString());
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.Array => value.GetArrayLength() == 0,
+            JsonValueKind.Object => IsObjectEmpty(value, schema, root, resolve),
+            JsonValueKind.String => string.IsNullOrWhiteSpace(value.GetString()),
+            _ => value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+        };
+    }
+
+    private static bool IsObjectEmpty(JsonElement value, JsonElement? schema, JsonElement? root, Func<string, JsonElement?>? resolve)
+    {
+        var props = schema is { ValueKind: JsonValueKind.Object } s && s.TryGetProperty("properties", out var p) &&
+                    p.ValueKind == JsonValueKind.Object
+            ? p
+            : (JsonElement?)null;
+        foreach (var item in value.EnumerateObject())
+        {
+            JsonElement? childSchema = null;
+            var childRoot = root;
+            if (props is { } ps && ps.TryGetProperty(item.Name, out var raw))
+            {
+                if (resolve is not null && childRoot is { } r)
+                {
+                    childSchema = SchemaInspector.Deref(raw, ref r, resolve);
+                    childRoot = r;
+                }
+                else childSchema = raw;
+            }
+            if (!IsEmpty(item.Value, childSchema, childRoot, resolve)) return false;
+        }
+        return true;
+    }
 }

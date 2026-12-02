@@ -19,9 +19,10 @@ public static class SectionFill
     /// Раздел-объект — его обязательные поля (<c>required</c>), если объект обязателен или уже начат: необязательный
     /// пустой объект ничего не требует, как и проверка схемы.
     /// </summary>
-    public static (int Total, int Filled) Required(JsonElement section, bool requiredAtRoot, JsonElement? value)
+    public static (int Total, int Filled) Required(JsonElement section, bool requiredAtRoot, JsonElement? value,
+        JsonElement? root = null, Func<string, JsonElement?>? resolve = null)
     {
-        var present = value is { } v && !DocumentSubmission.IsEmpty(v);
+        var present = value is { } v && !DocumentSubmission.IsEmpty(v, section, root, resolve);
         var mandatory = requiredAtRoot || section.TryGetProperty("x-visible-if", out _);
         // Правило проверки на разделе или его полях (сверка часов) — тоже обязательный элемент: раздел, где его
         // ошибку исправили, — выполнен, а не «обязательного нет» (найдено при проверке B4 в браузере).
@@ -32,9 +33,21 @@ public static class SectionFill
         if (!section.TryGetProperty("required", out var required) || required.ValueKind != JsonValueKind.Array || !mandatory && !present)
             return rule;
         var names = required.EnumerateArray().Select(n => n.GetString() ?? "").ToList();
+        var props = section.TryGetProperty("properties", out var p) && p.ValueKind == JsonValueKind.Object ? p : (JsonElement?)null;
         var filled = names.Count(n => value is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(n, out var field) &&
-            !DocumentSubmission.IsEmpty(field));
+            !DocumentSubmission.IsEmpty(field, PropertySchema(props, n, root, resolve, out var propRoot), propRoot, resolve));
         return (names.Count + rule.Item1, filled + rule.Item2);
+    }
+
+    private static JsonElement? PropertySchema(JsonElement? props, string name, JsonElement? root,
+        Func<string, JsonElement?>? resolve, out JsonElement? propertyRoot)
+    {
+        propertyRoot = root;
+        if (props is not { } p || !p.TryGetProperty(name, out var raw)) return null;
+        if (resolve is null || root is not { } r) return raw;
+        var deref = SchemaInspector.Deref(raw, ref r, resolve);
+        propertyRoot = r;
+        return deref;
     }
 
     private static bool HasRule(JsonElement section) =>
@@ -123,7 +136,8 @@ public sealed record DocumentMetadata(
                 var visible = ConditionalSections.IsVisible(section, semesters);
                 var errors = visible ? missing[p.Name].ToList() : [];
                 var required = SectionFill.Required(section, rootRequired.Contains(p.Name),
-                    payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(p.Name, out var value) ? value : null);
+                    payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty(p.Name, out var value) ? value : null,
+                    root, resolve);
                 sections.Add(new SectionState(p.Name, Text(section, "title") ?? p.Name, visible,
                     visible ? null : Text(section, "x-stub-text"), SectionFill.Of(visible, errors.Count, required),
                     errors, visible ? warnings[p.Name].ToList() : []));

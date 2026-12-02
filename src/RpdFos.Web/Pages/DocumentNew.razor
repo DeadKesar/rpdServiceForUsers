@@ -108,7 +108,11 @@
     </select>
     @if (templates.Count == 0)
     {
-        <div class="form-text">Опубликованных шаблонов @TypeTitle нет — их публикует методист на странице «Шаблоны».</div>
+        <div class="form-text">
+            @(fosRpd is not null
+                ? "Для учебного плана этой РПД нет опубликованных шаблонов ФОС — их публикует методист на странице «Шаблоны»."
+                : $"Опубликованных шаблонов {TypeTitle} нет — их публикует методист на странице «Шаблоны».")
+        </div>
     }
 </div>
 
@@ -333,21 +337,30 @@
         try
         {
             if (RpdId is not null || TypeParam == FosType) docType = FosType;
-            templates = await LoadTemplatesAsync();
             if (RpdId is Guid sourceId)
             {
-                // «Создать ФОС» из РПД: у плана РПД один опубликованный шаблон ФОС — он уже выбран.
+                // «Создать ФОС» из РПД (этап 8.1, B4): шаблоны — только плана этой РПД; единственный выбран сам.
                 await LoadBasesAsync();
                 fosRpd = allBases.FirstOrDefault(b => b.Id == sourceId && b.Type == RpdType);
                 if (fosRpd is null)
-                    (messageIsError, message) = (true, "РПД недоступна: она удалена или не открыта вам. Выберите дисциплину из списка.");
-                else if (fosRpd.Plan is { } rpdPlan && templates.Where(t => t.Plan?.Id == rpdPlan.Id).ToList() is [var onlyOne])
                 {
-                    templateId = onlyOne.Id.ToString();
-                    await LoadDisciplinesAsync();
+                    templates = await LoadTemplatesAsync();
+                    (messageIsError, message) = (true, "РПД недоступна: она удалена или не открыта вам. Выберите дисциплину из списка.");
                 }
+                else
+                {
+                    var (filtered, onlyOne) = TemplatesForRpd(await LoadTemplatesAsync(fosRpd.Plan?.Id), fosRpd.Plan?.Id);
+                    templates = filtered;
+                    if (onlyOne is Guid id)
+                    {
+                        templateId = id.ToString();
+                        await LoadDisciplinesAsync();
+                    }
+                }
+                return;
             }
-            else if (BasedOnId is Guid basedOn)
+            templates = await LoadTemplatesAsync();
+            if (BasedOnId is Guid basedOn)
             {
                 await LoadBasesAsync();
                 basis = allBases.FirstOrDefault(b => b.Id == basedOn);
@@ -373,8 +386,24 @@
         }
     }
 
-    private async Task<List<TemplateItem>> LoadTemplatesAsync() =>
-        await Http.GetFromJsonAsync<List<TemplateItem>>($"api/templates?type={docType}&status=published") ?? [];
+    private async Task<List<TemplateItem>> LoadTemplatesAsync(Guid? planId = null)
+    {
+        var url = $"api/templates?type={docType}&status=published" + (planId is Guid id ? $"&planId={id}" : "");
+        return await Http.GetFromJsonAsync<List<TemplateItem>>(url) ?? [];
+    }
+
+    /// <summary>
+    /// Шаблоны ФОС для перехода «Создать ФОС» со страницы РПД: только опубликованные шаблоны плана этой РПД,
+    /// а единственный подходящий выбирается автоматически.
+    /// </summary>
+    public static (List<TemplateItem> Templates, Guid? AutoSelectedId) TemplatesForRpd(
+        IEnumerable<TemplateItem> templates, Guid? rpdPlanId)
+    {
+        var list = rpdPlanId is Guid planId
+            ? templates.Where(t => t.Plan?.Id == planId).ToList()
+            : templates.ToList();
+        return (list, list is [var single] ? single.Id : null);
+    }
 
     // Смена типа начинает выбор заново: у РПД и ФОС свои шаблоны (этап 7, B3).
     private async Task SelectTypeAsync(string type)

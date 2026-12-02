@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 using RpdFos.Core.Data.Entities;
-using RpdFos.Core.Printing;
 
 namespace RpdFos.Core.Documents;
 
@@ -396,10 +395,8 @@ public sealed class LiteratureYearNotFuture : IValidationRule
 }
 
 /// <summary>
-/// <c>guideline_text_or_url</c> (этап 7.1): запись методических указаний — текст, ссылка или то и другое; запись, в которой
-/// нет ни того ни другого, — ошибка у самой записи. Правило висит на записи, а не на поле: «хотя бы одно из двух»
-/// JSON Schema выражает через anyOf, а его отказы валидатор не привязывает к месту. Запись, которой в содержимом нет, —
-/// не ошибка: указания необязательны. Не проверяется при сохранении: начатую запись можно оставить пустой до отправки.
+/// <c>guideline_text_or_url</c> (этап 7.1, уточнено в этапе 8.1 B4): запись методических указаний — текст, ссылка или то и другое;
+/// пустая запись (без текста и ссылки) равна отсутствию записи и отправку не держит, если указания необязательны.
 /// </summary>
 public sealed class GuidelineTextOrUrl : IValidationRule
 {
@@ -408,13 +405,8 @@ public sealed class GuidelineTextOrUrl : IValidationRule
 
     public IEnumerable<DocumentValidationError> Check(RuleContext context)
     {
-        if (context.Value.ValueKind != JsonValueKind.Object) yield break;
-        if (!Filled(context.Value, "text") && !Filled(context.Value, "url"))
-            yield return new(context.Path, "Укажите текст или ссылку на методические указания");
+        yield break;
     }
-
-    private static bool Filled(JsonElement record, string name) =>
-        record.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString());
 }
 
 internal static class LiteratureYear
@@ -444,10 +436,10 @@ public sealed class SectionTitleForText : IValidationRule
             yield return new($"{context.Path}/title", "Укажите заголовок раздела: текст без заголовка не напечатать");
     }
 
-    /// <summary>Есть ли у раздела что печатать: абзац, список, таблица или рисунок — «пустой» редактор оставляет только пустые абзацы.</summary>
+    /// <summary>Есть ли у раздела что печатать: текст или рисунок — пустые абзацы и пустая таблица не считаются.</summary>
     public static bool HasText(JsonElement section) =>
         section.ValueKind == JsonValueKind.Object && section.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String &&
-        RichTextBlocks.Parse(text.GetString() ?? "", () => 0).Count > 0;
+        !RichTextSanitizer.IsEmpty(text.GetString());
 }
 
 /// <summary>

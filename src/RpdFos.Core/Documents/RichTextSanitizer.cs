@@ -93,6 +93,65 @@ public sealed partial class RichTextSanitizer
     public string? Sanitize(string? html, Func<Guid, bool>? keepImage = null) =>
         string.IsNullOrEmpty(html) ? html : Images(Tables(_sanitizer.Sanitize(StylesToTags(html))), keepImage).Trim();
 
+    private static readonly HashSet<string> BlockTags =
+    [
+        "p", "br", "li", "tr", "td", "th", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+        "blockquote", "pre", "ul", "ol", "table", "thead", "tbody", "tfoot"
+    ];
+
+    /// <summary>
+    /// Простой текст форматированного поля без разметки (пробелы сжаты, неразрывные пробелы — обычные).
+    /// <paramref name="hasImage"/> — есть ли в разметке рисунок (<c>&lt;img&gt;</c>).
+    /// </summary>
+    public static string PlainText(string? html, out bool hasImage)
+    {
+        hasImage = false;
+        if (string.IsNullOrWhiteSpace(html)) return "";
+        var body = new HtmlParser().ParseDocument("").Body!;
+        body.InnerHtml = html;
+        var buffer = new System.Text.StringBuilder();
+        var pendingSpace = false;
+        Extract(body, ref hasImage, buffer, ref pendingSpace);
+        return buffer.ToString().Trim();
+
+        static void Extract(INode node, ref bool image, System.Text.StringBuilder sb, ref bool space)
+        {
+            foreach (var child in node.ChildNodes)
+                switch (child)
+                {
+                    case IText text:
+                        foreach (var ch in text.Data)
+                            if (char.IsWhiteSpace(ch) || ch == '\u00A0')
+                            {
+                                if (sb.Length > 0) space = true;
+                            }
+                            else
+                            {
+                                if (space && sb.Length > 0) sb.Append(' ');
+                                space = false;
+                                sb.Append(ch);
+                            }
+                        break;
+                    case IElement e when DroppedWithContent.Contains(e.LocalName):
+                        break;
+                    case IElement { LocalName: "img" }:
+                        image = true;
+                        break;
+                    case IElement e:
+                        var block = BlockTags.Contains(e.LocalName);
+                        if (block && sb.Length > 0) space = true;
+                        Extract(e, ref image, sb, ref space);
+                        if (block && sb.Length > 0) space = true;
+                        break;
+                }
+        }
+    }
+
+    public static string PlainText(string? html) => PlainText(html, out _);
+
+    /// <summary>Пустой форматированный текст — без текста и рисунка (пустой абзац, пустая таблица, одни пробелы).</summary>
+    public static bool IsEmpty(string? html) => PlainText(html, out var hasImage).Length == 0 && !hasImage;
+
     /// <summary>
     /// Рисунки после белого списка: адрес — только <c>/api/images/{номер}</c>, <c>width</c> и <c>height</c> — целые числа
     /// от 1 до <see cref="MaxImageSide"/>, <c>alt</c> — текст; иное снимается, а рисунок с чужим адресом, <c>data:</c>,

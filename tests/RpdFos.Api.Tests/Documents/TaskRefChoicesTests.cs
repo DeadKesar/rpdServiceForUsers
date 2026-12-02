@@ -85,4 +85,30 @@ public class TaskRefChoicesTests
         Assert.True(TaskRefChoices.Contains(list, JsonNode.Parse("""{ "group": "Тест 1" }""")!.AsObject()));
         Assert.False(TaskRefChoices.Contains(list, JsonNode.Parse("""{ "group": "Тест 1", "from": 1, "to": 2 }""")!.AsObject()));
     }
+
+    [Fact]
+    public void Referencing_passport_rows_are_found_for_exact_range_and_whole_group()
+    {
+        var passport = JsonNode.Parse("""
+            {
+              "sections": [
+                { "section_number": 1, "tasks": [ { "group": "Вопросы к зачёту", "from": 1, "to": 4 } ] },
+                { "section_number": 2, "tasks": [ { "group": "Тест 1" } ] }
+              ],
+              "indicators": [
+                { "indicator_code": "ОПК-1.1", "tasks": [ { "group": "Вопросы к зачёту", "from": 3, "to": 3 } ] },
+                { "indicator_code": "ОПК-1.2", "tasks": [ { "group": "Вопросы к зачёту", "from": 7, "to": 7 } ] }
+              ]
+            }
+            """);
+
+        Assert.Equal(["Раздел 1", "Индикатор ОПК-1.1"],
+            TaskRefChoices.ReferencingPassportRows(passport, "Вопросы к зачёту", 3));
+        Assert.Equal(["Раздел 1"],
+            TaskRefChoices.ReferencingPassportRows(passport, "Вопросы к зачёту", 4));
+        Assert.Equal(["Раздел 2"],
+            TaskRefChoices.ReferencingPassportRows(passport, "Тест 1", 2));
+        Assert.Empty(TaskRefChoices.ReferencingPassportRows(passport, "Вопросы к зачёту", 5));
+        Assert.Empty(TaskRefChoices.ReferencingPassportRows(passport, "Нет такой", 1));
+    }
 }

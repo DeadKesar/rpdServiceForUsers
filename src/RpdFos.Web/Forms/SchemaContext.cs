@@ -78,6 +78,9 @@ public sealed class SchemaContext(JsonElement root, JsonObject payload, Document
     /// </summary>
     public Func<string[], Task<MeansSuggestionResult?>>? SuggestMeans { get; set; }
 
+    /// <summary>Окно подтверждения действия в виджете (текст, заголовок, опасное действие).</summary>
+    public Func<string, string?, bool, Task<bool>>? Confirm { get; set; }
+
     /// <summary>
     /// Замечания к самому месту, а для <paramref name="subtree"/> — и к вложенным в него полям. Замечания к удалённым записям
     /// у полей не показываются: их номер мог занять другая запись — они в списке замечаний документа (этап 8, A14).

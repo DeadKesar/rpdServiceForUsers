@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using RpdFos.Core.DocumentTypes;
 using CompiledSchema = Corvus.Text.Json.Validator.JsonSchema;
 using ResultsCollector = Corvus.Text.Json.JsonSchemaResultsCollector;
@@ -66,11 +67,12 @@ public sealed class DocumentValidator(DocumentTypeRegistry registry) : IDocument
         string targetStatus = DocumentStatuses.UnderReview)
     {
         var schema = JsonDocument.Parse(schemaJson).RootElement;
+        var normalized = NormalizeForValidation(schema, payload);
         var errors = new List<DocumentValidationError>();
 
         using (var collector = ResultsCollector.Create(ResultsLevel.Detailed))
         {
-            Compile(schemaJson).Validate(payload.GetRawText(), collector);
+            Compile(schemaJson).Validate(normalized.GetRawText(), collector);
             foreach (var result in collector.EnumerateResults())
             {
                 if (result.IsMatch) continue;
@@ -85,10 +87,92 @@ public sealed class DocumentValidator(DocumentTypeRegistry registry) : IDocument
         }
 
         if (mode == ValidationMode.Submit)
-            errors.AddRange(RequiredForStatus(schema, payload, targetStatus));
+            errors.AddRange(RequiredForStatus(schema, normalized, targetStatus));
 
         return errors.Distinct().OrderBy(e => e.Path, StringComparer.Ordinal).ToList();
     }
+
+    // При проверке форматированный текст заменяется простым текстом без разметки, а пустые форматированные поля и пустые
+    // записи методических указаний приравниваются к отсутствующим: обязательность и minLength проверяются по содержимому,
+    // рисунок без текста считается заполненным для обязательности (NFR-SEC-04, FR-DOC-03).
+    private JsonElement NormalizeForValidation(JsonElement schema, JsonElement payload)
+    {
+        if (payload.ValueKind is not (JsonValueKind.Object or JsonValueKind.Array)) return payload;
+        var node = JsonNode.Parse(payload.GetRawText());
+        if (node is null) return payload;
+        var root = schema;
+        var top = SchemaInspector.Deref(schema, ref root, registry.FindSchema) ?? schema;
+        if (!Walk(node, top, root, 0)) return payload;
+        return JsonDocument.Parse(node.ToJsonString()).RootElement;
+
+        bool Walk(JsonNode current, JsonElement nodeSchema, JsonElement currentRoot, int depth)
+        {
+            if (depth > 16) return false;
+            var changed = false;
+            if (current is JsonObject o && nodeSchema.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var key in o.Select(kv => kv.Key).ToList())
+                {
+                    if (o[key] is not { } child || !props.TryGetProperty(key, out var rawProp)) continue;
+                    var childRoot = currentRoot;
+                    var childSchema = SchemaInspector.Deref(rawProp, ref childRoot, registry.FindSchema);
+                    if (childSchema is null) continue;
+                    if (IsWidget(rawProp, "richtext") || IsWidget(childSchema.Value, "richtext"))
+                    {
+                        if (child is JsonValue v && v.TryGetValue(out string? html))
+                        {
+                            var plain = RichTextSanitizer.PlainText(html, out var hasImage);
+                            if (plain.Length == 0 && !hasImage) o.Remove(key);
+                            else o[key] = JsonValue.Create(plain);
+                            changed = true;
+                        }
+                    }
+                    else if ((IsWidget(rawProp, "guideline") || IsWidget(childSchema.Value, "guideline")) &&
+                             child is JsonObject g && IsEmptyGuideline(g))
+                    {
+                        o.Remove(key);
+                        changed = true;
+                    }
+                    else
+                    {
+                        changed |= Walk(child, childSchema.Value, childRoot, depth + 1);
+                    }
+                }
+            }
+            else if (current is JsonArray a && nodeSchema.TryGetProperty("items", out var rawItems))
+            {
+                var itemsRoot = currentRoot;
+                var itemSchema = SchemaInspector.Deref(rawItems, ref itemsRoot, registry.FindSchema);
+                if (itemSchema is null) return changed;
+                var richItem = IsWidget(rawItems, "richtext") || IsWidget(itemSchema.Value, "richtext");
+                for (var i = 0; i < a.Count; i++)
+                {
+                    if (a[i] is not { } item) continue;
+                    if (richItem)
+                    {
+                        if (item is JsonValue v && v.TryGetValue(out string? html))
+                        {
+                            a[i] = JsonValue.Create(RichTextSanitizer.PlainText(html, out _));
+                            changed = true;
+                        }
+                    }
+                    else
+                    {
+                        changed |= Walk(item, itemSchema.Value, itemsRoot, depth + 1);
+                    }
+                }
+            }
+            return changed;
+        }
+    }
+
+    internal static bool IsEmptyGuideline(JsonObject g) =>
+        g.All(kv => kv.Key is "text" or "url" &&
+            (kv.Value is null || kv.Value is JsonValue v && v.TryGetValue(out string? s) && string.IsNullOrWhiteSpace(s)));
+
+    private static bool IsWidget(JsonElement schema, string name) =>
+        schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("x-ui-widget", out var w) &&
+        w.ValueKind == JsonValueKind.String && w.GetString() == name;
 
     // Поле обязательно при переходе в указанный статус и дальше по пути к утверждению.
     private IEnumerable<DocumentValidationError> RequiredForStatus(JsonElement schema, JsonElement payload, string targetStatus)

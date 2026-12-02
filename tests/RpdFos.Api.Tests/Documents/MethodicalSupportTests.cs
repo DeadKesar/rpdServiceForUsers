@@ -85,12 +85,35 @@ public class MethodicalSupportTests
     [InlineData("{}")]
     [InlineData("""{ "text": "   " }""")]
     [InlineData("""{ "text": "", "url": "" }""")]
-    public void Empty_guideline_is_a_field_error(string record)
+    public void Empty_guideline_does_not_block_optional_submission(string record)
     {
-        var error = Assert.Single(Guidelines($$"""{ "independent_work": {{record}} }"""));
+        // Запись методических указаний без текста и ссылки равна отсутствию записи (этап 8.1, B4): отправку не держит.
+        Assert.Empty(Guidelines($$"""{ "independent_work": {{record}} }"""));
+    }
 
-        Assert.Equal(("/literature/guidelines/independent_work", IssueLevels.Error), (error.Path, error.Level));
-        Assert.Equal("Укажите текст или ссылку на методические указания", error.Message);
+    [Fact]
+    public void Empty_required_guideline_is_reported_as_missing()
+    {
+        const string schema = """
+            {
+              "$id": "https://rpd-fos.local/schemas/test-required-guideline.json",
+              "type": "object",
+              "required": ["independent_work"],
+              "properties": {
+                "independent_work": {
+                  "type": "object",
+                  "x-ui-widget": "guideline",
+                  "properties": { "text": { "type": "string" }, "url": { "type": "string" } }
+                }
+              }
+            }
+            """;
+
+        var error = Assert.Single(Validator.Validate(schema,
+            JsonDocument.Parse("""{ "independent_work": { "text": "   ", "url": "" } }""").RootElement, ValidationMode.Submit));
+
+        Assert.Equal("/independent_work", error.Path);
+        Assert.Equal("Обязательное поле не заполнено", error.Message);
     }
 
     [Fact]

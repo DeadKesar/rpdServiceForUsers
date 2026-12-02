@@ -24,6 +24,9 @@ public abstract class FieldBase : ComponentBase
     /// </summary>
     [Parameter] public Action? EnsureParent { get; set; }
 
+    /// <summary>Открепить пустой вложенный объект от родителя, когда из него удалено последнее значение.</summary>
+    [Parameter] public Action? DetachIfEmpty { get; set; }
+
     protected JsonNode? Value => Parent switch
     {
         JsonObject o => o[Key],
@@ -48,6 +51,12 @@ public abstract class FieldBase : ComponentBase
 
     private void Assign(JsonNode? value)
     {
+        if (value is null && Parent is JsonObject existing)
+        {
+            existing.Remove(Key);
+            if (existing.Count == 0) DetachIfEmpty?.Invoke();
+            return;
+        }
         EnsureParent?.Invoke();
         switch (Parent)
         {

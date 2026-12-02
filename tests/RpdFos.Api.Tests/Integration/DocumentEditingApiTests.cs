@@ -371,6 +371,32 @@ public class DocumentEditingApiTests(DatabaseFixture app)
         Assert.DoesNotContain(section.Warnings, w => w.Path.StartsWith("/literature/main/")); // у записей; число записей — предупреждение списка (этап 8, B1)
     }
 
+    [Fact]
+    public async Task Empty_guideline_record_is_not_saved_and_empty_rich_text_keeps_section_empty()
+    {
+        var (client, _) = await DocumentData.UserAsync(app);
+        var created = await DocumentData.CreateAsync(app, client, (await DocumentData.PublishedTemplateAsync(app)).Id, "Б1.О.12");
+
+        var savedLiterature = await PatchAsync(client, created, "literature", created.Document.Version, new JsonObject
+        {
+            ["guidelines"] = new JsonObject
+            {
+                ["lab_works"] = new JsonObject { ["text"] = "   ", ["url"] = "" }
+            }
+        });
+        Assert.Equal(HttpStatusCode.OK, savedLiterature.StatusCode);
+        var saved = (await savedLiterature.Content.ReadFromJsonAsync<SectionSaved>())!;
+        var details = (await client.GetFromJsonAsync<DocumentDetails>($"/api/documents/{created.Document.Id}"))!;
+        Assert.False(details.Payload.TryGetProperty("literature", out var lit) && lit.TryGetProperty("guidelines", out _));
+
+        var check = await client.PostAsJsonAsync($"/api/documents/{created.Document.Id}/sections/goals_and_objectives/check",
+            new SectionUpdateRequest(saved.Version, JsonDocument.Parse("""{ "goals": "<p><br></p>" }""").RootElement));
+        Assert.Equal(HttpStatusCode.OK, check.StatusCode);
+        var goals = (await check.Content.ReadFromJsonAsync<SectionChecked>())!.Sections.Single(s => s.Key == "goals_and_objectives");
+        Assert.Equal(SectionFill.Empty, goals.Fill);
+        Assert.Contains(new DocumentValidationError("/goals_and_objectives/goals", "Обязательное поле не заполнено"), goals.Missing);
+    }
+
     private static JsonObject GoalsSection(string extra = "Освоить методы имитационного моделирования") => new()
     {
         ["goals"] = Goals,

@@ -97,6 +97,28 @@ public static class TaskRefChoices
 
     private static IEnumerable<JsonObject> Blocks(JsonNode? bank) => (bank as JsonArray ?? []).OfType<JsonObject>();
 
+    /// <summary>
+    /// Строки паспорта ФОС (разделы и индикаторы), которые ссылаются на задание <paramref name="number"/> группы
+    /// <paramref name="group"/>: точная ссылка, диапазон или вся группа.
+    /// </summary>
+    public static List<string> ReferencingPassportRows(JsonNode? passport, string? group, int number)
+    {
+        if (passport is not JsonObject p || string.IsNullOrEmpty(group) || number <= 0) return [];
+        var result = new List<string>();
+        foreach (var (list, kind, owner) in new[] { ("sections", "Раздел", "section_number"), ("indicators", "Индикатор", "indicator_code") })
+            foreach (var row in (p[list] as JsonArray ?? []).OfType<JsonObject>())
+                if ((row["tasks"] as JsonArray ?? []).OfType<JsonObject>().Any(r => Matches(r, group, number)))
+                    result.Add($"{kind} {Text(row[owner]) ?? "?"}");
+        return result.Distinct().ToList();
+
+        static bool Matches(JsonObject r, string group, int number)
+        {
+            if (Text(r["group"]) != group) return false;
+            var (from, to) = (OptionalNumber(r["from"]), OptionalNumber(r["to"]));
+            return from is null && to is null || number >= (from ?? int.MinValue) && number <= (to ?? from ?? int.MaxValue);
+        }
+    }
+
     // Значение с сервера и созданное в клиенте хранятся по-разному (JsonElement и примитив): чтение через текст одинаково.
     private static int? OptionalNumber(JsonNode? node) =>
         node is JsonValue && int.TryParse(node.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) ? i : null;

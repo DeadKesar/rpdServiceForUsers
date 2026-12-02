@@ -72,4 +72,42 @@ public class DocumentSubmissionTests
     private static DisciplineFacts Facts(params DisciplineSemesterDetails[] semesters) => new(
         new Discipline { Name = "Дисциплина", Code = "Б1.О.99", Semesters = [.. semesters] },
         new CurriculumPlan { Year = 2026 }, new StudyDirection(), new StudyProfile(), null, []);
+
+    [Fact]
+    public void Section_fill_treats_empty_rich_text_as_empty_and_image_as_filled()
+    {
+        const string schema = """
+            {
+              "type": "object",
+              "required": ["body", "items"],
+              "properties": {
+                "body": { "type": "string", "x-ui-widget": "richtext" },
+                "items": { "type": "array" }
+              }
+            }
+            """;
+        var section = JsonDocument.Parse(schema).RootElement;
+
+        var emptyHtml = JsonDocument.Parse("""{ "body": "<p><br></p>" }""").RootElement;
+        var emptyTable = JsonDocument.Parse("""{ "body": "<table><tbody><tr><td>&nbsp;</td></tr></tbody></table>" }""").RootElement;
+        var imageOnly = JsonDocument.Parse("""{ "body": "<p><img src=\"/api/images/3f2b8c1e-6d4a-4f0e-9b7a-1c2d3e4f5a6b\"></p>", "items": ["x"] }""").RootElement;
+
+        Assert.Equal(SectionFill.Empty, SectionFill.Of(true, 2, SectionFill.Required(section, true, emptyHtml)));
+        Assert.Equal(SectionFill.Empty, SectionFill.Of(true, 2, SectionFill.Required(section, true, emptyTable)));
+        Assert.Equal(SectionFill.Complete, SectionFill.Of(true, 0, SectionFill.Required(section, true, imageOnly)));
+
+        const string optionalSectionSchema = """
+            {
+              "type": "object",
+              "x-validation-rule": "section_title_for_text",
+              "properties": {
+                "title": { "type": "string" },
+                "text": { "type": "string", "x-ui-widget": "richtext" }
+              }
+            }
+            """;
+        var optionalSection = JsonDocument.Parse(optionalSectionSchema).RootElement;
+        var emptyOptional = JsonDocument.Parse("""{ "title": "", "text": "<table><tbody><tr><td>&nbsp;</td></tr></tbody></table>" }""").RootElement;
+        Assert.Equal(SectionFill.NotApplicable, SectionFill.Of(true, 0, SectionFill.Required(optionalSection, false, emptyOptional)));
+    }
 }

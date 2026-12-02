@@ -112,7 +112,7 @@
                             @if (!ReadOnly)
                             {
                                 <button class="btn btn-sm btn-outline-secondary" type="button" title="Удалить задание"
-                                        @onclick="() => RemoveTask(block, taskIndex)">✕</button>
+                                        @onclick="() => RemoveTaskAsync(block, taskIndex)">✕</button>
                             }
                         </div>
                         @if (open)
@@ -284,10 +284,17 @@
         Context.Changed();
     }
 
-    private void RemoveTask(JsonObject block, int index)
+    private async Task RemoveTaskAsync(JsonObject block, int index)
     {
         if (block["tasks"] is not JsonArray tasks || index >= tasks.Count) return;
-        if (tasks[index] is JsonObject task) opened.Remove(task);
+        if (tasks[index] is JsonObject task && Context.Confirm is { } confirm)
+        {
+            var refs = TaskRefChoices.ReferencingPassportRows(Context.Payload["passport"], Text(block["group"]), Number(task["number"]));
+            if (refs.Count > 0 && !await confirm($"На задание ссылаются строки паспорта: {string.Join(", ", refs)}. Удалить?",
+                    "Удаление задания", true))
+                return;
+        }
+        if (tasks[index] is JsonObject current) opened.Remove(current);
         tasks.RemoveAt(index);
         Context.Changed();
     }

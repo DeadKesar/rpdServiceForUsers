@@ -82,9 +82,10 @@
     private void OnInput(string? html) => InputValue(Html(html));
 
     // Пустой редактор отдаёт «<br>» или пустой абзац — это не текст: поле удаляется из содержимого.
-    // Таблица без текста и рисунок без слов — не пустое поле: слов пока нет, но содержимое уже есть.
+    // Таблица без текста и рисунок без слов не убираются при вводе (таблицу только вставили); пустоту таблицы проверяет сервер.
     private static JsonValue? Html(string? html) =>
-        string.IsNullOrWhiteSpace(Regex.Replace(html ?? "", "<[^>]*>|&nbsp;", "")) && !Regex.IsMatch(html ?? "", "<(table|img)", RegexOptions.IgnoreCase)
+        string.IsNullOrWhiteSpace(System.Net.WebUtility.HtmlDecode(Regex.Replace(html ?? "", "<[^>]*>", "")).Replace('\u00A0', ' ')) &&
+        !Regex.IsMatch(html ?? "", "<(table|img)", RegexOptions.IgnoreCase)
             ? null : JsonValue.Create(html);
 
     // ---- Рисунки (этап 7, B4а) ----

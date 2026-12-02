@@ -728,6 +728,37 @@ public class FosCreationApiTests(DatabaseFixture fixture) : AssignmentTestBase(f
         Assert.DoesNotContain("onclick", question);
     }
 
+    [Fact]
+    public async Task Published_fos_templates_are_filtered_by_rpd_plan_and_single_is_auto_selected()
+    {
+        var (author, _) = await DocumentData.UserAsync(App);
+        var planA = await IsolatedPlanAsync("Б1.О.04");
+        var planB = await IsolatedPlanAsync("Б1.О.04");
+        var all = await author.GetFromJsonAsync<List<RpdFos.Web.Models.TemplateItem>>("/api/templates?type=fos&status=published");
+        var onlyA = await author.GetFromJsonAsync<List<RpdFos.Web.Models.TemplateItem>>($"/api/templates?type=fos&status=published&planId={planA.Fos.CurriculumPlanId}");
+
+        Assert.NotNull(all);
+        Assert.NotNull(onlyA);
+        Assert.Contains(all, t => t.Id == planB.Fos.Id);
+        Assert.Single(onlyA);
+        Assert.Equal(planA.Fos.Id, onlyA[0].Id);
+
+        var (filtered, autoId) = RpdFos.Web.Pages.DocumentNew.TemplatesForRpd(all, planA.Fos.CurriculumPlanId);
+        Assert.Equal([planA.Fos.Id], filtered.Select(t => t.Id));
+        Assert.Equal(planA.Fos.Id, autoId);
+
+        DocumentTemplate? secondFos = null;
+        await App.WithDbAsync(async db =>
+            secondFos = await TemplateData.AddPublishedAsync(db, planA.Fos.CurriculumPlanId!.Value, DocumentTypeRegistry.Fos));
+        var allWithTwo = await author.GetFromJsonAsync<List<RpdFos.Web.Models.TemplateItem>>("/api/templates?type=fos&status=published");
+        var (twoForPlanA, autoWhenTwo) = RpdFos.Web.Pages.DocumentNew.TemplatesForRpd(allWithTwo!, planA.Fos.CurriculumPlanId);
+        Assert.Equal(2, twoForPlanA.Count);
+        Assert.All(twoForPlanA, t => Assert.Equal(planA.Fos.CurriculumPlanId, t.Plan?.Id));
+        Assert.Null(autoWhenTwo);
+        Assert.DoesNotContain(twoForPlanA, t => t.Id == planB.Fos.Id);
+        Assert.Contains(twoForPlanA, t => t.Id == secondFos!.Id);
+    }
+
     // ───── вспомогательное ─────
 
     /// <summary>Строки из значений-узлов JSON.</summary>
