@@ -81,10 +81,86 @@ public class GotenbergPdfConverterTests
     {
         var refused = await Assert.ThrowsAsync<PdfConversionException>(() =>
             Converter("нет такого маршрута", HttpStatusCode.NotFound).Converter.HeadingsAsync(File));
+        var delays = new List<TimeSpan>();
         var unreachable = await Assert.ThrowsAsync<PdfConversionException>(() =>
-            new GotenbergPdfConverter(new HttpClient(new Unreachable()) { BaseAddress = new Uri("http://converter.test/") }).ConvertAsync(File));
+            new GotenbergPdfConverter(
+                new HttpClient(new Unreachable()) { BaseAddress = new Uri("http://converter.test/") },
+                (d, _) => { delays.Add(d); return Task.CompletedTask; }).ConvertAsync(File));
 
         Assert.Equal("Конвертер PDF отказал (404): нет такого маршрута", refused.Message);
         Assert.StartsWith("Конвертер PDF недоступен (http://converter.test/)", unreachable.Message);
+        Assert.Equal(2, delays.Count);
+        Assert.True(delays[0] < delays[1]);
+    }
+
+    private sealed class SequenceHandler(params Func<int, CancellationToken, Task<HttpResponseMessage>>[] steps) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var index = Math.Min(Calls++, steps.Length - 1);
+            return steps[index](Calls, ct);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Transient_failure_retries_three_times_with_growing_delay_then_fails(bool serviceUnavailable)
+    {
+        var delays = new List<TimeSpan>();
+        var handler = new SequenceHandler((_, _) => serviceUnavailable
+            ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("занят") })
+            : throw new HttpRequestException("сброс соединения"));
+        var converter = new GotenbergPdfConverter(
+            new HttpClient(handler) { BaseAddress = new Uri("http://converter.test/") },
+            (d, _) => { delays.Add(d); return Task.CompletedTask; });
+
+        var e = await Assert.ThrowsAsync<PdfConversionException>(() => converter.ConvertAsync(File));
+
+        Assert.Equal(3, handler.Calls);
+        Assert.Equal(2, delays.Count);
+        Assert.True(delays[0] < delays[1]);
+        Assert.Contains(serviceUnavailable ? "503" : "недоступен", e.Message);
+    }
+
+    [Fact]
+    public async Task Transient_failure_recovers_within_three_attempts()
+    {
+        var delays = new List<TimeSpan>();
+        var handler = new SequenceHandler(
+            (_, _) => throw new HttpRequestException("временный сбой"),
+            (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("занят") }),
+            (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("%PDF") }));
+        var converter = new GotenbergPdfConverter(
+            new HttpClient(handler) { BaseAddress = new Uri("http://converter.test/") },
+            (d, _) => { delays.Add(d); return Task.CompletedTask; });
+
+        var pdf = await converter.ConvertAsync(File);
+
+        Assert.Equal("%PDF", Encoding.ASCII.GetString(pdf));
+        Assert.Equal(3, handler.Calls);
+        Assert.Equal(2, delays.Count);
+    }
+
+    [Fact]
+    public async Task Timeout_fails_immediately_without_retries_and_names_seconds()
+    {
+        var delays = new List<TimeSpan>();
+        var handler = new SequenceHandler(async (_, ct) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        var converter = new GotenbergPdfConverter(
+            new HttpClient(handler) { BaseAddress = new Uri("http://converter.test/"), Timeout = TimeSpan.FromMilliseconds(150) },
+            (d, _) => { delays.Add(d); return Task.CompletedTask; });
+
+        var e = await Assert.ThrowsAsync<PdfConversionException>(() => converter.ConvertAsync(File));
+
+        Assert.Equal(1, handler.Calls);
+        Assert.Empty(delays);
+        Assert.Equal("Конвертер PDF не ответил за 1 с. Сформируйте позже", e.Message);
     }
 }

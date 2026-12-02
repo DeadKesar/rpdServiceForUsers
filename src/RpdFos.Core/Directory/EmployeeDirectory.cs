@@ -137,6 +137,10 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
         var successorBefore = db.Entry(successor).State == EntityState.Added ? null : Snapshot(successor);
         (string? designation, string? position, string? role, Guid? department, Guid? institute, Guid? direction) seat =
             (holder.OfficialDesignation, holder.Position, holder.SignatoryRole, holder.DepartmentId, holder.InstituteId, holder.DirectionId);
+
+        // Два сохранения внутри одной транзакции: при отказе (например, конфликт email нового сотрудника)
+        // прежний держатель не остаётся снятым без преемника.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         Vacate(holder, now);
         // Уникальные индексы должности и места подписанта: прежнюю запись освободить до того, как место займёт новая.
         await db.SaveChangesAsync(ct);
@@ -152,6 +156,8 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
         Audit(AuditEvents.EmployeeReplaced, holder.Id, by, holderBefore, Snapshot(holder));
         Audit(successorBefore is null ? AuditEvents.EmployeeCreated : AuditEvents.EmployeeReplaced, successor.Id, by, successorBefore,
             Snapshot(successor));
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
         return (successor, null);
     }
 

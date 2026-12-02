@@ -1,3 +1,4 @@
+using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -40,6 +41,7 @@ public sealed class NotificationMailJob(
     private static readonly TimeSpan LongestDigestWait = TimeSpan.FromHours(25);
 
     /// <returns>Число отправленных писем: дайджест — одно письмо.</returns>
+    [DisableConcurrentExecution(timeoutInSeconds: 300)]
     public async Task<int> RunAsync(CancellationToken ct)
     {
         var options = settings.Value;

@@ -141,9 +141,10 @@ if (!HostingSetup.UsesDevelopmentKeys(builder.Environment))
 if (!builder.Environment.IsDevelopment())
     builder.Services.Configure<ForwardedHeadersOptions>(HostingSetup.ConfigureForwardedHeaders);
 
-// Единая обработка ошибок: ответы в формате ProblemDetails с русскими заголовками, конфликт версий -> 409.
+// Единая обработка ошибок: ответы в формате ProblemDetails с русскими заголовками, конфликт версий и уникальных индексов -> 409.
 builder.Services.AddProblemDetails(o => o.CustomizeProblemDetails = ProblemTitles.Apply);
 builder.Services.AddExceptionHandler<ConcurrencyExceptionHandler>();
+builder.Services.AddExceptionHandler<UniqueConstraintExceptionHandler>();
 
 builder.Services.AddCarter();
 builder.Services.AddSingleton(new RpdFos.Api.Features.Help.HelpPages()); // справка «?»: руководства из папки manuals вывода сборки
@@ -183,6 +184,8 @@ builder.Services.AddSingleton<JobActivator>(sp =>
 });
 if (jobsEnabled)
 {
+    // До запуска серверов Hangfire: закрыть задачи печати и импорта, прерванные прошлой остановкой или сбоем хоста.
+    builder.Services.AddHostedService<InterruptedJobsHostedService>();
     builder.Services.AddHangfireServer(o =>
     {
         // Отдельная очередь разбора с одним исполнителем: импорты выполняются по одному.

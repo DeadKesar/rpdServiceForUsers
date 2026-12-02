@@ -420,6 +420,105 @@ public class DocxGenerationTests(DatabaseFixture app)
     }
 
     [Fact]
+    public async Task Cleanup_isolates_deletion_failure_and_removes_remaining_files()
+    {
+        var (client, _) = await DocumentData.UserAsync(app);
+        var templateId = (await DocumentData.PublishedTemplateAsync(app)).Id;
+        var first = await PrintAsync(client, await DocumentData.CreateAsync(app, client, templateId, "Б1.О.11"));
+        var second = await PrintAsync(client, await DocumentData.CreateAsync(app, client, templateId, "Б1.О.12"));
+        string? firstPath = null, secondPath = null;
+        await app.WithDbAsync(async db =>
+        {
+            var f1 = await db.GeneratedFiles.SingleAsync(f => f.Id == first.FileId);
+            var f2 = await db.GeneratedFiles.SingleAsync(f => f.Id == second.FileId);
+            f1.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            f2.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            firstPath = Path.Combine(app.GeneratedFiles, f1.StoragePath);
+            secondPath = Path.Combine(app.GeneratedFiles, f2.StoragePath);
+            await db.SaveChangesAsync();
+        });
+
+        // Блокируем первый файл, чтобы удаление упало с IOException; второй файл всё равно должен удалиться.
+        await using (new FileStream(firstPath!, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            await using var scope = app.Services.CreateAsyncScope();
+            Assert.Equal(1, await scope.ServiceProvider.GetRequiredService<GeneratedFilesCleanup>().RunAsync(CancellationToken.None));
+        }
+
+        Assert.True(File.Exists(firstPath));
+        Assert.False(File.Exists(secondPath));
+        await app.WithDbAsync(async db =>
+        {
+            Assert.True(await db.GeneratedFiles.AnyAsync(f => f.Id == first.FileId));
+            Assert.False(await db.GeneratedFiles.AnyAsync(f => f.Id == second.FileId));
+            await db.GeneratedFiles.Where(f => f.Id == first.FileId).ExecuteDeleteAsync();
+        });
+        File.Delete(firstPath!);
+    }
+
+    private sealed class HangingHttpHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
+    [Fact]
+    public async Task Hanging_pdf_converter_fails_generation_task_and_notifies_requester()
+    {
+        var (client, author) = await DocumentData.UserAsync(app);
+        var created = await DocumentData.CreateAsync(app, client, (await DocumentData.PublishedTemplateAsync(app)).Id, "Б1.О.13");
+        Guid taskId = default;
+        await app.WithDbAsync(async db =>
+        {
+            var task = new GenerationTask
+            {
+                DocumentId = created.Document.Id, Format = GenerationFormats.Pdf, Status = GenerationStatuses.Queued,
+                RequestedBy = author.Id, CreatedAt = DateTimeOffset.UtcNow
+            };
+            db.GenerationTasks.Add(task);
+            await db.SaveChangesAsync();
+            taskId = task.Id;
+        });
+
+        await using (var scope = app.Services.CreateAsyncScope())
+        {
+            var sp = scope.ServiceProvider;
+            var db = sp.GetRequiredService<RpdFos.Core.Data.AppDbContext>();
+            var http = new HttpClient(new HangingHttpHandler())
+            {
+                BaseAddress = new Uri("http://converter.test/"),
+                Timeout = TimeSpan.FromMilliseconds(150)
+            };
+            var printing = new DocumentPrinting(
+                db,
+                sp.GetRequiredService<RpdFos.Core.DocumentTypes.DocumentTypeRegistry>(),
+                sp.GetRequiredService<SignatoryResolution>(),
+                sp.GetRequiredService<GeneratedFileStore>(),
+                new GotenbergPdfConverter(http),
+                sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<GenerationSettings>>(),
+                sp.GetRequiredService<TimeProvider>());
+            var job = new GenerationJob(db, printing, sp.GetRequiredService<DocumentNotifications>(), sp.GetRequiredService<TimeProvider>());
+            await job.RunAsync(taskId, CancellationToken.None);
+        }
+
+        await app.WithDbAsync(async db =>
+        {
+            var task = await db.GenerationTasks.AsNoTracking().SingleAsync(t => t.Id == taskId);
+            Assert.Equal(GenerationStatuses.Failed, task.Status);
+            Assert.Equal("Конвертер PDF не ответил за 1 с. Сформируйте позже", task.ErrorMessage);
+            Assert.NotNull(task.CompletedAt);
+
+            var notice = await db.Notifications.AsNoTracking()
+                .SingleAsync(n => n.DocumentId == created.Document.Id && n.EventType == NotificationEvents.PrintFailed);
+            Assert.Equal(author.Id, notice.RecipientId);
+            Assert.Contains("Конвертер PDF не ответил за 1 с. Сформируйте позже", notice.Payload);
+        });
+    }
+
+    [Fact]
     public async Task Approval_sheet_carries_the_umk_chair_of_the_documents_direction()
     {
         // Б1.О.13: РПД плана 09.04.04. Председатель УМК — по направлению плана документа: председатель другого направления

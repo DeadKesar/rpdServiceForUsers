@@ -18,6 +18,13 @@
     <PackageReference Include="Corvus.Text.Json.Validator" Version="[5.7.9]" />
     <!-- Санитайзер форматированного текста (Documents/RichTextSanitizer, NFR-SEC-10): MIT, AngleSharp — MIT. -->
     <PackageReference Include="HtmlSanitizer" Version="9.2.1039" />
+    <!-- Только атрибут [DisableConcurrentExecution] на NotificationMailJob; версия как у Hangfire.AspNetCore в API (LGPLv3). -->
+    <PackageReference Include="Hangfire.Core" Version="1.8.25" />
+    <!-- Зачем 13.0.4: транзитивная зависимость Hangfire.Core (11.0.1) уязвима (GHSA-5crp-9r3c-p9vr, NuGetAudit NU1903); совпадает с версией в RpdFos.Api (MIT). -->
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="RpdFos.Api.Tests" />
   </ItemGroup>
   <ItemGroup>
     <!-- Структуры типов документов (схемы, сопоставление закладок, листы согласования) — файлами в ядре. -->

@@ -7,6 +7,7 @@ using RpdFos.Core.Directory;
 using RpdFos.Core.Documents;
 using RpdFos.Core.DocumentTypes;
 using RpdFos.Core.Import;
+using RpdFos.Core.Jobs;
 using RpdFos.Core.Mail;
 using RpdFos.Core.Notifications;
 using RpdFos.Core.Printing;
@@ -95,6 +96,7 @@ public static class DependencyInjection
         services.AddScoped<DocumentPrinting>();
         services.AddScoped<GenerationJob>();
         services.AddScoped<GeneratedFilesCleanup>();
+        services.AddScoped<InterruptedJobsRecovery>();
         // Почта (этап 7, A4): настройки — раздел Mail; отправитель — SMTP, в тестах подменяется; письма уходят фоновой задачей.
         // Час дайджеста проверяется при старте: неверный час иначе ломал бы задачу при каждом запуске.
         services.AddOptions<MailSettings>()

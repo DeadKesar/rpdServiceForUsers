@@ -2,6 +2,7 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
@@ -188,6 +189,8 @@ public sealed partial class DocumentPrinting(
 /// </summary>
 public sealed class GenerationJob(AppDbContext db, DocumentPrinting printing, DocumentNotifications notifications, TimeProvider clock)
 {
+    public const string InterruptedMessage = "Прервано перезапуском сервера — повторите";
+
     public async Task RunAsync(Guid taskId, CancellationToken ct)
     {
         var task = await db.GenerationTasks.SingleAsync(t => t.Id == taskId, ct);
@@ -195,34 +198,61 @@ public sealed class GenerationJob(AppDbContext db, DocumentPrinting printing, Do
         task.Status = GenerationStatuses.Running;
         await db.SaveChangesAsync(ct);
 
+        var saveToken = ct;
         try
         {
             await printing.RunAsync(task, ct);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Остановка хоста: закрываем задачу ошибкой, чтобы она не осталась в running и Hangfire не перезапускал её.
+            db.ChangeTracker.Clear();
+            task = await db.GenerationTasks.SingleAsync(t => t.Id == taskId, CancellationToken.None);
+            task.Status = GenerationStatuses.Failed;
+            task.ErrorMessage = InterruptedMessage;
+            task.CompletedAt = clock.GetUtcNow();
+            saveToken = CancellationToken.None;
+        }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             // Причина — пользователю в статусе задачи; без неё задача навсегда осталась бы «выполняется».
+            db.ChangeTracker.Clear();
+            task = await db.GenerationTasks.SingleAsync(t => t.Id == taskId, ct);
             task.Status = GenerationStatuses.Failed;
             task.ErrorMessage = $"Документ не сформирован: {e.Message}";
             task.CompletedAt = clock.GetUtcNow();
         }
         // Итог ложится в то же сохранение, что и завершение задачи: файл и уведомление о нём появляются вместе. Задача
         // выше уже стала «готово» или «ошибка» — любым путём, в том числе после исключения.
-        await notifications.PrintFinishedAsync(task, task.CompletedAt ?? clock.GetUtcNow(), ct);
-        await db.SaveChangesAsync(ct);
+        await notifications.PrintFinishedAsync(task, task.CompletedAt ?? clock.GetUtcNow(), saveToken);
+        await db.SaveChangesAsync(saveToken);
     }
 }
 
 /// <summary>Регулярная очистка (FR-GEN-06): файлы с истёкшим сроком хранения удаляются с диска и из generated_files.</summary>
-public sealed class GeneratedFilesCleanup(AppDbContext db, GeneratedFileStore store, TimeProvider clock)
+public sealed class GeneratedFilesCleanup(
+    AppDbContext db, GeneratedFileStore store, TimeProvider clock, ILogger<GeneratedFilesCleanup> log)
 {
     public async Task<int> RunAsync(CancellationToken ct)
     {
         var now = clock.GetUtcNow();
         var expired = await db.GeneratedFiles.Where(f => f.ExpiresAt <= now).ToListAsync(ct);
-        foreach (var file in expired) store.Delete(file.StoragePath);
-        db.GeneratedFiles.RemoveRange(expired);
-        await db.SaveChangesAsync(ct);
-        return expired.Count;
+        var removed = 0;
+        foreach (var file in expired)
+        {
+            try
+            {
+                store.Delete(file.StoragePath);
+                db.GeneratedFiles.Remove(file);
+                removed++;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                // Сбой на одном файле не роняет очистку остальных; запись остаётся, чтобы повторить удаление в следующий раз.
+                log.LogWarning(e, "Не удалось удалить просроченный файл {FileId} ({StoragePath})", file.Id, file.StoragePath);
+            }
+        }
+        if (removed > 0) await db.SaveChangesAsync(ct);
+        return removed;
     }
 }

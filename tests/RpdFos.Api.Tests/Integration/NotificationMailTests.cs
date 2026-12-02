@@ -309,6 +309,14 @@ public class NotificationMailTests(DatabaseFixture app)
         return notification.Id;
     }
 
+    [Fact]
+    public void Mail_job_disables_concurrent_execution()
+    {
+        var method = typeof(NotificationMailJob).GetMethod(nameof(NotificationMailJob.RunAsync))!;
+        var attr = Assert.Single(method.GetCustomAttributes(typeof(Hangfire.DisableConcurrentExecutionAttribute), false));
+        Assert.NotNull(attr);
+    }
+
     private async Task<int> RunJobAsync()
     {
         await using var scope = app.Services.CreateAsyncScope();

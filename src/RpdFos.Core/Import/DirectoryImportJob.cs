@@ -2,6 +2,7 @@ using DisciplineDataExtractor;
 using Microsoft.EntityFrameworkCore;
 using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
+using RpdFos.Core.Printing;
 
 namespace RpdFos.Core.Import;
 
@@ -15,14 +16,19 @@ public sealed class DirectoryImportJob(AppDbContext db, TimeProvider clock)
 {
     public async Task RunAsync(Guid importId, CancellationToken ct)
     {
-        var run = await db.DirectoryImports.SingleAsync(r => r.Id == importId, ct);
-        if (run.Status != ParserRunStatuses.Running) return; // уже завершён — повторный запуск ничего не делает
-        var file = await db.UploadedFiles.AsNoTracking().SingleAsync(f => f.Id == run.FileId, ct);
-
-        var parsed = new DataExtractor().ExtractEmployees(new SourceFile(file.OriginalName, file.Content ?? []));
-        var log = parsed.Issues.Select(ImportIssue.From).ToList();
+        var fileName = "";
+        var log = new List<ImportIssue>();
         try
         {
+            var run = await db.DirectoryImports.SingleAsync(r => r.Id == importId, ct);
+            if (run.Status != ParserRunStatuses.Running) return; // уже завершён — повторный запуск ничего не делает
+
+            var file = await db.UploadedFiles.AsNoTracking().SingleAsync(f => f.Id == run.FileId, ct);
+            fileName = file.OriginalName;
+
+            var parsed = new DataExtractor().ExtractEmployees(new SourceFile(file.OriginalName, file.Content ?? []));
+            log.AddRange(parsed.Issues.Select(ImportIssue.From));
+
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             var import = new EmployeeImport(db, clock.GetUtcNow(),
                 m => log.Add(new ImportIssue(ImportIssue.Warning, file.OriginalName, null, null, m)));
@@ -42,16 +48,26 @@ public sealed class DirectoryImportJob(AppDbContext db, TimeProvider clock)
             await db.SaveChangesAsync(ct);
             await tx.CommitAsync(ct);
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            await FailAsync(importId, fileName, log, GenerationJob.InterruptedMessage, CancellationToken.None);
+        }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            // Нарушение ограничения БД: транзакция откачена, итог — failed вне неё.
-            db.ChangeTracker.Clear();
-            log.Add(new ImportIssue(ImportIssue.Error, file.OriginalName, null, null, $"Загрузка прервана: {e.GetBaseException().Message}"));
-            var failed = await db.DirectoryImports.SingleAsync(r => r.Id == importId, ct);
-            failed.Status = ParserRunStatuses.Failed;
-            failed.ErrorsLog = ImportIssue.Serialize(log);
-            failed.CompletedAt = clock.GetUtcNow();
-            await db.SaveChangesAsync(ct);
+            // Ошибка разбора или нарушение ограничения БД: транзакция откачена, итог — failed вне неё.
+            await FailAsync(importId, fileName, log, $"Загрузка прервана: {e.GetBaseException().Message}", CancellationToken.None);
         }
+    }
+
+    private async Task FailAsync(Guid importId, string fileName, List<ImportIssue> log, string message, CancellationToken ct)
+    {
+        db.ChangeTracker.Clear();
+        log.Add(new ImportIssue(ImportIssue.Error, fileName, null, null, message));
+        var failed = await db.DirectoryImports.SingleAsync(r => r.Id == importId, ct);
+        if (failed.Status != ParserRunStatuses.Running) return;
+        failed.Status = ParserRunStatuses.Failed;
+        failed.ErrorsLog = ImportIssue.Serialize(log);
+        failed.CompletedAt = clock.GetUtcNow();
+        await db.SaveChangesAsync(ct);
     }
 }

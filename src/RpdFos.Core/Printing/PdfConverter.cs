@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 
@@ -26,8 +27,21 @@ public sealed class PdfConversionException(string message, Exception? inner = nu
 /// с файлом в multipart, в ответе — PDF; <c>POST /forms/pdfengines/bookmarks/read</c> — закладки PDF. Адрес сервиса — у HttpClient
 /// (настройка <c>Converter:Url</c>).
 /// </summary>
-public sealed class GotenbergPdfConverter(HttpClient http) : IPdfConverter
+public sealed class GotenbergPdfConverter : IPdfConverter
 {
+    // Повтор при недоступности или 503 (NFR-REL-07): до трёх попыток с растущей паузой. Тайм-аут не повторяется.
+    private static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)];
+    private readonly HttpClient _http;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay;
+
+    public GotenbergPdfConverter(HttpClient http) : this(http, static (d, ct) => Task.Delay(d, ct)) { }
+
+    internal GotenbergPdfConverter(HttpClient http, Func<TimeSpan, CancellationToken, Task> delay)
+    {
+        _http = http;
+        _delay = delay;
+    }
+
     public Task<byte[]> ConvertAsync(byte[] docx, CancellationToken ct = default) =>
         // Имя для конвертера — латиницей: по расширению он выбирает обработчик, кириллица в заголовке ему не нужна.
         PostAsync("forms/libreoffice/convert", docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "document.docx", ct);
@@ -62,26 +76,42 @@ public sealed class GotenbergPdfConverter(HttpClient http) : IPdfConverter
 
     private async Task<byte[]> PostAsync(string route, byte[] bytes, string mediaType, string fileName, CancellationToken ct)
     {
-        using var content = new MultipartFormDataContent();
-        var file = new ByteArrayContent(bytes);
-        file.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
-        content.Add(file, "files", fileName);
+        for (var attempt = 0; ; attempt++)
+        {
+            using var content = new MultipartFormDataContent();
+            var file = new ByteArrayContent(bytes);
+            file.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
+            content.Add(file, "files", fileName);
 
-        HttpResponseMessage response;
-        try
-        {
-            response = await http.PostAsync(route, content, ct);
-        }
-        catch (HttpRequestException e)
-        {
-            throw new PdfConversionException($"Конвертер PDF недоступен ({http.BaseAddress}): {e.Message}", e);
-        }
-        using (response)
-        {
-            if (!response.IsSuccessStatusCode)
+            try
+            {
+                using var response = await _http.PostAsync(route, content, ct);
+                if (response.IsSuccessStatusCode)
+                    return await response.Content.ReadAsByteArrayAsync(ct);
+
+                if (response.StatusCode == HttpStatusCode.ServiceUnavailable && attempt < RetryDelays.Length)
+                {
+                    await _delay(RetryDelays[attempt], ct);
+                    continue;
+                }
                 throw new PdfConversionException(
                     $"Конвертер PDF отказал ({(int)response.StatusCode}): {await response.Content.ReadAsStringAsync(ct)}");
-            return await response.Content.ReadAsByteArrayAsync(ct);
+            }
+            catch (HttpRequestException e)
+            {
+                if (attempt < RetryDelays.Length)
+                {
+                    await _delay(RetryDelays[attempt], ct);
+                    continue;
+                }
+                throw new PdfConversionException($"Конвертер PDF недоступен ({_http.BaseAddress}): {e.Message}", e);
+            }
+            catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
+            {
+                // Истекло время ожидания HttpClient (Converter:TimeoutSeconds) — задача не зависает в running.
+                var seconds = Math.Max(1, (int)Math.Ceiling(_http.Timeout.TotalSeconds));
+                throw new PdfConversionException($"Конвертер PDF не ответил за {seconds} с. Сформируйте позже", e);
+            }
         }
     }
 }

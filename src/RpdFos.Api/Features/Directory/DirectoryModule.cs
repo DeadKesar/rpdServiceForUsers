@@ -124,12 +124,12 @@ public class DirectoryModule : ICarterModule
     {
         if (await accounts.FindIdAsync(http.User, ct) is not Guid by) return NoDirectoryRecord();
         var (employee, problem) = await directory.ReplaceAsync(id, rq.SuccessorId, rq.Newcomer?.ToData(), by, ct);
-        return await ResultAsync(employee, problem, db, ct);
+        return await ResultAsync(employee, problem, db, ct, save: false);
     }
 
     // Сохранить и вернуть запись или отказ: 404, 422 — неверные данные, 409 — конфликт с другой записью.
     private static async Task<IResult> ResultAsync(Employee? employee, DirectoryProblem? problem, AppDbContext db,
-        CancellationToken ct, bool created = false)
+        CancellationToken ct, bool created = false, bool save = true)
     {
         if (problem is not null)
             return Results.Problem(statusCode: problem.Kind switch
@@ -138,7 +138,7 @@ public class DirectoryModule : ICarterModule
                 DirectoryProblemKind.Conflict => StatusCodes.Status409Conflict,
                 _ => StatusCodes.Status422UnprocessableEntity
             }, title: problem.Title, detail: problem.Detail);
-        await db.SaveChangesAsync(ct);
+        if (save) await db.SaveChangesAsync(ct);
         var entry = (await DirectoryEntry.ListAsync(db.Employees.Where(e => e.Id == employee!.Id), db, ct)).Single();
         return created ? Results.Created($"/api/admin/directory/records/{entry.Id}", entry) : Results.Ok(entry);
     }
