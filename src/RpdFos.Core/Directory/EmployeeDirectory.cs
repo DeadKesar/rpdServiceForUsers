@@ -6,10 +6,10 @@ using RpdFos.Core.Data.Entities;
 
 namespace RpdFos.Core.Directory;
 
-/// <summary>Поля записи справочника, которые ведёт администратор; направление — только у председателя УМК.</summary>
+/// <summary>Поля записи справочника; направления указываются у председателя УМК.</summary>
 public sealed record EmployeeData(
     string ShortName, string? NameForDocument, string? FullName, string? Email, string? Position, string? AcademicDegree,
-    string? OfficialDesignation, string? SignatoryRole, Guid? DepartmentId, Guid? InstituteId, Guid? DirectionId = null);
+    string? OfficialDesignation, string? SignatoryRole, Guid? DepartmentId, Guid? InstituteId, Guid[]? DirectionIds = null);
 
 public enum DirectoryProblemKind { NotFound, Invalid, Conflict }
 
@@ -17,10 +17,10 @@ public enum DirectoryProblemKind { NotFound, Invalid, Conflict }
 public sealed record DirectoryProblem(DirectoryProblemKind Kind, string Title, string Detail);
 
 /// <summary>
-/// Справочник сотрудников на странице администратора (этап 5.2, S-51): правила — общие со загрузкой файла
+/// Справочник сотрудников на странице администратора (этап 5.2, S-51): правила — общие с загрузкой файла
 /// должностей. Официальное название уникально среди активных записей; место подписанта — одно на кафедру, на
 /// институт и на направление подготовки (председатель УМК); категория согласована с оргструктурой
-/// (<c>ck_users_signatory_scope</c>, <c>ck_users_direction_scope</c>); смена человека на должности освобождает
+/// (<c>ck_users_signatory_scope</c>); смена человека на должности освобождает
 /// прежнюю запись (<see cref="Vacate"/>). Каждое изменение — запись в журнале аудита: кто, когда, было, стало.
 /// Сохраняет вызывающий.
 /// </summary>
@@ -31,16 +31,16 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    private IQueryable<Employee> EmployeesWithDirections => db.Employees.Include(e => e.UmkChairDirections);
+
     /// <summary>
-    /// Место подписанта: заведующий (и исполняющий обязанности) — одно на кафедру, директор — одно на институт,
-    /// председатель УМК — одно на направление; у остальных категорий единственность не проверяется. null — места нет
-    /// (в том числе у председателя без направления: такая запись место не занимает).
+    /// Место подписанта в подразделении: заведующий (и исполняющий обязанности) — одно на кафедру,
+    /// директор — одно на институт.
     /// </summary>
-    public static string? SeatOf(string? role, Guid? departmentId, Guid? instituteId, Guid? directionId = null) => role switch
+    public static string? SeatOf(string? role, Guid? departmentId, Guid? instituteId) => role switch
     {
         SignatoryRoles.DepartmentHead or SignatoryRoles.DepartmentHeadActing when departmentId is not null => $"{role}:{departmentId}",
         SignatoryRoles.InstituteDirector => $"{role}:{instituteId}",
-        SignatoryRoles.UmkChair when directionId is not null => $"{role}:{directionId}",
         _ => null
     };
 
@@ -54,8 +54,7 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
     {
         previous.OfficialDesignation = null;
         previous.SignatoryRole = null;
-        // Направление бывает только у председателя УМК (ck_users_direction_scope): без категории его быть не может.
-        previous.DirectionId = null;
+        previous.UmkChairDirections.Clear();
         if (previous.IdentitySubject is null) previous.IsActive = false;
         previous.UpdatedAt = now;
     }
@@ -73,11 +72,12 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
 
     public async Task<(Employee? Employee, DirectoryProblem? Problem)> UpdateAsync(Guid id, EmployeeData data, Guid by, CancellationToken ct)
     {
-        var employee = await db.Employees.SingleOrDefaultAsync(e => e.Id == id, ct);
+        var employee = await EmployeesWithDirections.SingleOrDefaultAsync(e => e.Id == id, ct);
         if (employee is null) return (null, NotFound());
         var before = Snapshot(employee);
         if (await ApplyAsync(employee, data, ct) is { } problem) return (null, problem);
         employee.UpdatedAt = clock.GetUtcNow();
+        db.Entry(employee).Property(e => e.UpdatedAt).IsModified = true;
         Audit(AuditEvents.EmployeeUpdated, employee.Id, by, before, Snapshot(employee));
         return (employee, null);
     }
@@ -85,14 +85,16 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
     /// <summary>Деактивировать (<paramref name="active"/> = false) или вернуть запись: возвращённая — по тем же правилам места.</summary>
     public async Task<(Employee? Employee, DirectoryProblem? Problem)> SetActiveAsync(Guid id, bool active, Guid by, CancellationToken ct)
     {
-        var employee = await db.Employees.SingleOrDefaultAsync(e => e.Id == id, ct);
+        var employee = await EmployeesWithDirections.SingleOrDefaultAsync(e => e.Id == id, ct);
         if (employee is null) return (null, NotFound());
         if (employee.IsActive == active) return (employee, null);
         var before = Snapshot(employee);
         if (active && await ConflictAsync(employee.Id, employee.OfficialDesignation, employee.SignatoryRole, employee.DepartmentId,
-                employee.InstituteId, employee.DirectionId, ct) is { } conflict)
+                employee.InstituteId, DirectionIds(employee), ct) is { } conflict)
             return (null, conflict);
         employee.IsActive = active;
+        foreach (var direction in employee.UmkChairDirections)
+            direction.IsActive = active;
         employee.UpdatedAt = clock.GetUtcNow();
         Audit(active ? AuditEvents.EmployeeReactivated : AuditEvents.EmployeeDeactivated, employee.Id, by, before, Snapshot(employee));
         return (employee, null);
@@ -106,7 +108,7 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
     public async Task<(Employee? Employee, DirectoryProblem? Problem)> ReplaceAsync(
         Guid holderId, Guid? successorId, EmployeeData? newcomer, Guid by, CancellationToken ct)
     {
-        var holder = await db.Employees.SingleOrDefaultAsync(e => e.Id == holderId && e.IsActive, ct);
+        var holder = await EmployeesWithDirections.SingleOrDefaultAsync(e => e.Id == holderId && e.IsActive, ct);
         if (holder is null) return (null, NotFound());
         if (holder.OfficialDesignation is null && holder.SignatoryRole is null)
             return (null, new(DirectoryProblemKind.Invalid, "У записи нет должности",
@@ -116,7 +118,7 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
         if (successorId is Guid sid)
         {
             if (sid == holderId) return (null, new(DirectoryProblemKind.Invalid, "Тот же сотрудник", "Выберите другого сотрудника."));
-            var found = await db.Employees.SingleOrDefaultAsync(e => e.Id == sid && e.IsActive, ct);
+            var found = await EmployeesWithDirections.SingleOrDefaultAsync(e => e.Id == sid && e.IsActive, ct);
             if (found is null) return (null, NotFound());
             if (found.OfficialDesignation is not null || found.SignatoryRole is not null)
                 return (null, new(DirectoryProblemKind.Conflict, "Сотрудник уже на должности",
@@ -135,8 +137,8 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
         var now = clock.GetUtcNow();
         var holderBefore = Snapshot(holder);
         var successorBefore = db.Entry(successor).State == EntityState.Added ? null : Snapshot(successor);
-        (string? designation, string? position, string? role, Guid? department, Guid? institute, Guid? direction) seat =
-            (holder.OfficialDesignation, holder.Position, holder.SignatoryRole, holder.DepartmentId, holder.InstituteId, holder.DirectionId);
+        var seat = (designation: holder.OfficialDesignation, position: holder.Position, role: holder.SignatoryRole,
+            department: holder.DepartmentId, institute: holder.InstituteId, directions: DirectionIds(holder));
 
         // Два сохранения внутри одной транзакции: при отказе (например, конфликт email нового сотрудника)
         // прежний держатель не остаётся снятым без преемника.
@@ -149,9 +151,8 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
         successor.Position = seat.position;
         successor.SignatoryRole = seat.role;
         if (seat.role is not null) (successor.DepartmentId, successor.InstituteId) = (seat.department, seat.institute);
-        // Направление — вместе с категорией председателя УМК: оно бывает только у неё (ck_users_direction_scope).
-        successor.DirectionId = seat.direction;
         successor.IsActive = true;
+        SetDirections(successor, seat.directions);
         successor.UpdatedAt = now;
         Audit(AuditEvents.EmployeeReplaced, holder.Id, by, holderBefore, Snapshot(holder));
         Audit(successorBefore is null ? AuditEvents.EmployeeCreated : AuditEvents.EmployeeReplaced, successor.Id, by, successorBefore,
@@ -174,27 +175,30 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
         if (data.DepartmentId is Guid d && !await db.Departments.AnyAsync(x => x.Id == d, ct) ||
             data.InstituteId is Guid i && !await db.Institutes.AnyAsync(x => x.Id == i, ct))
             return new(DirectoryProblemKind.Invalid, "Подразделение не найдено", "Кафедра или институт отсутствуют в справочнике.");
-        if (data.DirectionId is Guid direction && !await db.StudyDirections.AnyAsync(x => x.Id == direction, ct))
-            return new(DirectoryProblemKind.Invalid, "Направление не найдено", "Направления подготовки нет в справочнике.");
+        var directionIds = data.DirectionIds?.Distinct().Order().ToArray() ?? [];
+        if (directionIds.Length > 0 && await db.StudyDirections.CountAsync(x => directionIds.Contains(x.Id), ct) != directionIds.Length)
+            return new(DirectoryProblemKind.Invalid, "Направление не найдено", "Одного из направлений подготовки нет в справочнике.");
         if (employee.IsActive && await ConflictAsync(employee.Id, Trim(data.OfficialDesignation), data.SignatoryRole,
-                data.DepartmentId, data.InstituteId, data.DirectionId, ct) is { } conflict)
+                data.DepartmentId, data.InstituteId, directionIds, ct) is { } conflict)
             return conflict;
         Fill(employee, data);
+        SetDirections(employee, directionIds);
         return null;
     }
 
     /// <summary>
     /// Данные записи сами по себе: «Фамилия И. О.» обязательна, категория — из <see cref="SignatoryRoles"/> и согласована
-    /// с оргструктурой (как <c>ck_users_signatory_scope</c> и <c>ck_users_direction_scope</c>): заведующий — с кафедрой,
-    /// директор — с институтом и без кафедры, председатель УМК — с направлением подготовки и без кафедры и института,
+    /// с оргструктурой (как <c>ck_users_signatory_scope</c>): заведующий — с кафедрой,
+    /// директор — с институтом и без кафедры, председатель УМК — с направлениями подготовки и без кафедры и института,
     /// остальные категории — без подразделения. Направления нет ни у кого, кроме председателя УМК.
     /// </summary>
     public static DirectoryProblem? Validate(EmployeeData data)
     {
         if (string.IsNullOrWhiteSpace(data.ShortName))
             return new(DirectoryProblemKind.Invalid, "Не указаны фамилия и инициалы", "Поле «Фамилия И. О.» обязательно.");
+        var hasDirections = data.DirectionIds is { Length: > 0 };
         if (data.SignatoryRole is not { } role)
-            return data.DirectionId is null ? null : ExtraDirection("Направление указывается только у председателя УМК.");
+            return hasDirections ? ExtraDirection("Направления указываются только у председателя УМК.") : null;
         if (!SignatoryRoles.All.Contains(role))
             return new(DirectoryProblemKind.Invalid, "Неизвестная категория подписанта", $"Категории «{role}» нет.");
         return role switch
@@ -203,13 +207,13 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
                 new(DirectoryProblemKind.Invalid, "Не выбрана кафедра", $"{SignatoryRoles.Title(role)} — с кафедрой."),
             SignatoryRoles.InstituteDirector when data.InstituteId is null || data.DepartmentId is not null =>
                 new(DirectoryProblemKind.Invalid, "Не выбран институт", "Директор института — с институтом и без кафедры."),
-            SignatoryRoles.UmkChair when data.DirectionId is null =>
-                new(DirectoryProblemKind.Invalid, "Не выбрано направление", $"{SignatoryRoles.Title(role)} — с направлением подготовки."),
+            SignatoryRoles.UmkChair when !hasDirections =>
+                new(DirectoryProblemKind.Invalid, "Не выбрано направление", "Выберите хотя бы одно направление подготовки."),
             SignatoryRoles.UmkChair when data.DepartmentId is not null || data.InstituteId is not null =>
                 new(DirectoryProblemKind.Invalid, "Лишнее подразделение",
-                    $"{SignatoryRoles.Title(role)} — с направлением подготовки, без кафедры и института."),
-            _ when data.DirectionId is not null && role != SignatoryRoles.UmkChair =>
-                ExtraDirection($"{SignatoryRoles.Title(role)} — без направления: оно указывается только у председателя УМК."),
+                    $"{SignatoryRoles.Title(role)} — с направлениями подготовки, без кафедры и института."),
+            _ when hasDirections && role != SignatoryRoles.UmkChair =>
+                ExtraDirection("Направления указываются только у председателя УМК."),
             _ when SignatoryRoles.WithoutUnit.Contains(role) && (data.DepartmentId is not null || data.InstituteId is not null) =>
                 new(DirectoryProblemKind.Invalid, "Лишнее подразделение",
                     $"{SignatoryRoles.Title(role)} — подписант уровня университета, без кафедры и института."),
@@ -221,28 +225,53 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
 
     // Официальное название и место подписанта — свободны среди других активных записей.
     private async Task<DirectoryProblem?> ConflictAsync(
-        Guid id, string? designation, string? role, Guid? departmentId, Guid? instituteId, Guid? directionId, CancellationToken ct)
+        Guid id, string? designation, string? role, Guid? departmentId, Guid? instituteId, Guid[] directionIds, CancellationToken ct)
     {
         if (designation is not null &&
             await db.Employees.Where(e => e.Id != id && e.IsActive && e.OfficialDesignation == designation)
                 .Select(e => e.ShortName).FirstOrDefaultAsync(ct) is { } holder)
             return new(DirectoryProblemKind.Conflict, "Официальное название занято",
                 $"«{designation}» уже у активной записи «{holder}». Чтобы передать должность, используйте «Сменить сотрудника на должности».");
-        if (SeatOf(role, departmentId, instituteId, directionId) is not null)
+        if (role == SignatoryRoles.UmkChair)
+            return await UmkChairConflictAsync(db, id, directionIds, ct);
+        if (SeatOf(role, departmentId, instituteId) is not null)
         {
             var sameRole = db.Employees.Where(e => e.Id != id && e.IsActive && e.SignatoryRole == role);
             var other = await (role switch
             {
                 SignatoryRoles.InstituteDirector => sameRole.Where(e => e.InstituteId == instituteId),
-                SignatoryRoles.UmkChair => sameRole.Where(e => e.DirectionId == directionId),
                 _ => sameRole.Where(e => e.DepartmentId == departmentId)
             }).Select(e => e.ShortName).FirstOrDefaultAsync(ct);
             if (other is not null)
-                return new(DirectoryProblemKind.Conflict, "Место подписанта занято", role == SignatoryRoles.UmkChair
-                    ? $"{SignatoryRoles.Title(role)} этого направления — «{other}». Один действующий председатель на направление подготовки."
-                    : $"{SignatoryRoles.Title(role!)} этого подразделения — «{other}». Одно место подписанта на кафедру и на институт.");
+                return new(DirectoryProblemKind.Conflict, "Место подписанта занято",
+                    $"{SignatoryRoles.Title(role!)} этого подразделения — «{other}». Одно место подписанта на кафедру и на институт.");
         }
         return null;
+    }
+
+    public static async Task<DirectoryProblem?> UmkChairConflictAsync(
+        AppDbContext db, Guid employeeId, Guid[] directionIds, CancellationToken ct)
+    {
+        if (directionIds.Length == 0) return null;
+        var other = await db.Set<EmployeeUmkChairDirection>()
+            .Where(x => x.IsActive && x.EmployeeId != employeeId && directionIds.Contains(x.DirectionId))
+            .OrderBy(x => x.Direction.Code).ThenBy(x => x.DirectionId)
+            .Select(x => new { x.Direction.Code, x.Direction.Name, x.Employee.ShortName })
+            .FirstOrDefaultAsync(ct);
+        return other is null ? null : new(DirectoryProblemKind.Conflict, "Место подписанта занято",
+            $"Председатель УМК направления «{other.Code} {other.Name}» — «{other.ShortName}». Один действующий председатель на направление подготовки.");
+    }
+
+    private static Guid[] DirectionIds(Employee employee) =>
+        employee.UmkChairDirections.Select(x => x.DirectionId).Order().ToArray();
+
+    private static void SetDirections(Employee employee, Guid[] directionIds)
+    {
+        foreach (var link in employee.UmkChairDirections.Where(x => !directionIds.Contains(x.DirectionId)).ToArray())
+            employee.UmkChairDirections.Remove(link);
+        var existing = DirectionIds(employee);
+        foreach (var id in directionIds.Except(existing))
+            employee.UmkChairDirections.Add(new() { EmployeeId = employee.Id, DirectionId = id, IsActive = employee.IsActive });
     }
 
     private static void Fill(Employee employee, EmployeeData data)
@@ -259,8 +288,6 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
         (employee.DepartmentId, employee.InstituteId) = data.SignatoryRole is { } r && SignatoryRoles.WithoutUnit.Contains(r)
             ? (null, null)
             : (data.DepartmentId, data.SignatoryRole == SignatoryRoles.InstituteDirector ? data.InstituteId : data.DepartmentId is null ? data.InstituteId : null);
-        // Смена категории с председателя УМК на другую (или на «не подписант») снимает и направление.
-        employee.DirectionId = data.SignatoryRole == SignatoryRoles.UmkChair ? data.DirectionId : null;
     }
 
     private static string? Trim(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
@@ -271,7 +298,7 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
     private static object Snapshot(Employee e) => new
     {
         e.ShortName, e.NameForDocument, e.FullName, e.Email, e.Position, e.AcademicDegree, e.OfficialDesignation, e.SignatoryRole,
-        e.DepartmentId, e.InstituteId, e.DirectionId, e.IsActive
+        e.DepartmentId, e.InstituteId, DirectionIds = DirectionIds(e), e.IsActive
     };
 
     private void Audit(string type, Guid employeeId, Guid by, object? before, object after) =>

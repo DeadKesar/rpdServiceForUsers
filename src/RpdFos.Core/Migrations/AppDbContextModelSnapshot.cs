@@ -1758,10 +1758,6 @@ namespace RpdFos.Core.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("department_id");
 
-                    b.Property<Guid?>("DirectionId")
-                        .HasColumnType("uuid")
-                        .HasColumnName("direction_id");
-
                     b.Property<string>("Email")
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)")
@@ -1818,14 +1814,17 @@ namespace RpdFos.Core.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id")
                         .HasName("pk_users");
 
                     b.HasIndex("DepartmentId")
                         .HasDatabaseName("ix_users_department_id");
-
-                    b.HasIndex("DirectionId")
-                        .HasDatabaseName("ix_users_direction_id");
 
                     b.HasIndex("Email")
                         .IsUnique()
@@ -1852,11 +1851,6 @@ namespace RpdFos.Core.Migrations
                         .HasDatabaseName("ix_users_signatory_role_department_id")
                         .HasFilter("signatory_role IN ('department_head', 'department_head_acting') AND department_id IS NOT NULL AND is_active");
 
-                    b.HasIndex(new[] { "SignatoryRole", "DirectionId" }, "ux_users_direction_signatory")
-                        .IsUnique()
-                        .HasDatabaseName("ix_users_signatory_role_direction_id")
-                        .HasFilter("signatory_role = 'umk_chair' AND direction_id IS NOT NULL AND is_active");
-
                     b.HasIndex(new[] { "SignatoryRole", "InstituteId" }, "ux_users_institute_signatory")
                         .IsUnique()
                         .HasDatabaseName("ix_users_signatory_role_institute_id")
@@ -1866,12 +1860,35 @@ namespace RpdFos.Core.Migrations
                         {
                             t.HasCheckConstraint("ck_users_can_login", "can_login = false OR (email IS NOT NULL AND identity_subject IS NOT NULL)");
 
-                            t.HasCheckConstraint("ck_users_direction_scope", "direction_id IS NULL OR (signatory_role IS NOT NULL AND signatory_role = 'umk_chair')");
-
                             t.HasCheckConstraint("ck_users_signatory_role", "signatory_role IS NULL OR signatory_role IN ('department_head', 'department_head_acting', 'institute_director', 'rector', 'vice_rector_edu', 'umu_head', 'library_director', 'it_directorate_head', 'umk_chair')");
 
                             t.HasCheckConstraint("ck_users_signatory_scope", "(signatory_role IN ('department_head', 'department_head_acting') AND department_id IS NOT NULL) OR (signatory_role = 'institute_director' AND institute_id IS NOT NULL AND department_id IS NULL) OR (signatory_role IN ('rector', 'vice_rector_edu', 'umu_head', 'library_director', 'it_directorate_head', 'umk_chair') AND department_id IS NULL AND institute_id IS NULL) OR (signatory_role IS NULL)");
                         });
+                });
+
+            modelBuilder.Entity("RpdFos.Core.Data.Entities.EmployeeUmkChairDirection", b =>
+                {
+                    b.Property<Guid>("EmployeeId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("employee_id");
+
+                    b.Property<Guid>("DirectionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("direction_id");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean")
+                        .HasColumnName("is_active");
+
+                    b.HasKey("EmployeeId", "DirectionId")
+                        .HasName("pk_employee_umk_chair_directions");
+
+                    b.HasIndex(new[] { "DirectionId" }, "ux_umk_chair_directions_active")
+                        .IsUnique()
+                        .HasDatabaseName("ix_employee_umk_chair_directions_direction_id")
+                        .HasFilter("is_active");
+
+                    b.ToTable("employee_umk_chair_directions", (string)null);
                 });
 
             modelBuilder.Entity("RpdFos.Core.Data.Entities.Fgos", b =>
@@ -2911,17 +2928,32 @@ namespace RpdFos.Core.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_users_departments_department_id");
 
-                    b.HasOne("RpdFos.Core.Data.Entities.StudyDirection", null)
-                        .WithMany()
-                        .HasForeignKey("DirectionId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .HasConstraintName("fk_users_study_directions_direction_id");
-
                     b.HasOne("RpdFos.Core.Data.Entities.Institute", null)
                         .WithMany()
                         .HasForeignKey("InstituteId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .HasConstraintName("fk_users_institutes_institute_id");
+                });
+
+            modelBuilder.Entity("RpdFos.Core.Data.Entities.EmployeeUmkChairDirection", b =>
+                {
+                    b.HasOne("RpdFos.Core.Data.Entities.StudyDirection", "Direction")
+                        .WithMany()
+                        .HasForeignKey("DirectionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_employee_umk_chair_directions_study_directions_direction_id");
+
+                    b.HasOne("RpdFos.Core.Data.Entities.Employee", "Employee")
+                        .WithMany("UmkChairDirections")
+                        .HasForeignKey("EmployeeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_employee_umk_chair_directions_users_employee_id");
+
+                    b.Navigation("Direction");
+
+                    b.Navigation("Employee");
                 });
 
             modelBuilder.Entity("RpdFos.Core.Data.Entities.Fgos", b =>
@@ -3106,6 +3138,11 @@ namespace RpdFos.Core.Migrations
             modelBuilder.Entity("RpdFos.Core.Data.Entities.Discipline", b =>
                 {
                     b.Navigation("Semesters");
+                });
+
+            modelBuilder.Entity("RpdFos.Core.Data.Entities.Employee", b =>
+                {
+                    b.Navigation("UmkChairDirections");
                 });
 #pragma warning restore 612, 618
         }

@@ -28,19 +28,22 @@ public class Employee
     public Guid? DepartmentId { get; set; }
     public Guid? InstituteId { get; set; }
 
-    /// <summary>
-    /// Направление подготовки — только у председателя УМК (<see cref="SignatoryRoles.UmkChair"/>): по нему правило
-    /// <c>discipline.direction.umk_chair</c> находит подписанта. Председателя без направления база допускает, но правило
-    /// такую запись не находит; страница справочника её не принимает, а файл должностей категорию председателя не
-    /// назначает. Уточнение модели данных (docs/design) — этап 6.1, шаг C6.
-    /// </summary>
-    public Guid? DirectionId { get; set; }
+    public ICollection<EmployeeUmkChairDirection> UmkChairDirections { get; } = new List<EmployeeUmkChairDirection>();
 
     public bool CanLogin { get; set; } = true;
     public bool IsActive { get; set; } = true;
     public string? IdentitySubject { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
+}
+
+public sealed class EmployeeUmkChairDirection
+{
+    public Guid EmployeeId { get; set; }
+    public Employee Employee { get; set; } = null!;
+    public Guid DirectionId { get; set; }
+    public StudyDirection Direction { get; set; } = null!;
+    public bool IsActive { get; set; }
 }
 
 /// <summary>
@@ -62,7 +65,7 @@ public static class SignatoryRoles
 
     /// <summary>
     /// Подписанты без кафедры и без института: уровня университета и председатель УМК — у него вместо
-    /// подразделения направление подготовки (<see cref="Employee.DirectionId"/>).
+    /// подразделения направления подготовки (<see cref="Employee.UmkChairDirections"/>).
     /// </summary>
     public static readonly string[] WithoutUnit = [Rector, ViceRectorEdu, UmuHead, LibraryDirector, ItDirectorateHead, UmkChair];
 

@@ -2,6 +2,9 @@ using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using RpdFos.Core.Data;
+using RpdFos.Core.Data.Entities;
+using RpdFos.Core.Directory;
 
 namespace RpdFos.Api.Infrastructure;
 
@@ -36,9 +39,7 @@ public sealed class UniqueConstraintExceptionHandler(IProblemDetailsService prob
                 ("Место подписанта уже занято", "В этом институте уже есть действующий директор."),
             ["ux_users_institute_signatory"] =
                 ("Место подписанта уже занято", "В этом институте уже есть действующий директор."),
-            ["ix_users_signatory_role_direction_id"] =
-                ("Место подписанта уже занято", "На этом направлении уже есть действующий председатель УМК."),
-            ["ux_users_direction_signatory"] =
+            ["ix_employee_umk_chair_directions_direction_id"] =
                 ("Место подписанта уже занято", "На этом направлении уже есть действующий председатель УМК."),
             ["ix_departments_name"] =
                 ("Название занято", "Другая кафедра уже называется так."),
@@ -66,6 +67,13 @@ public sealed class UniqueConstraintExceptionHandler(IProblemDetailsService prob
         var (title, detail) = pg.ConstraintName is not null && ByConstraint.TryGetValue(pg.ConstraintName, out var known)
             ? known
             : ("Конфликт данных", "Запись с такими данными уже существует. Обновите страницу и повторите действие.");
+        if (pg.ConstraintName == "ix_employee_umk_chair_directions_direction_id" &&
+            dbEx.Entries.Select(e => e.Entity).OfType<EmployeeUmkChairDirection>().FirstOrDefault() is { } link)
+        {
+            var db = httpContext.RequestServices.GetRequiredService<AppDbContext>();
+            if (await EmployeeDirectory.UmkChairConflictAsync(db, link.EmployeeId, [link.DirectionId], cancellationToken) is { } conflict)
+                detail = conflict.Detail;
+        }
 
         httpContext.Response.StatusCode = StatusCodes.Status409Conflict;
         await problemDetails.TryWriteAsync(new ProblemDetailsContext

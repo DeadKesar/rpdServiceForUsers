@@ -14,7 +14,8 @@ public class SignatoryRulesTests
     private static readonly Guid Department = Guid.NewGuid(), Institute = Guid.NewGuid(), Direction = Guid.NewGuid();
 
     private static EmployeeData Data(string? role, Guid? department = null, Guid? institute = null, Guid? direction = null) =>
-        new("Умков У. М.", null, null, null, null, null, null, role, department, institute, direction);
+        new("Умков У. М.", null, null, null, null, null, null, role, department, institute,
+            direction is Guid id ? [id] : []);
 
     [Fact]
     public void Chair_is_with_a_direction_and_without_department_and_institute()
@@ -45,7 +46,7 @@ public class SignatoryRulesTests
 
             Assert.Equal("Лишнее направление", EmployeeDirectory.Validate(withUnit)!.Title);
             // Без направления та же запись допустима.
-            Assert.Null(EmployeeDirectory.Validate(withUnit with { DirectionId = null }));
+            Assert.Null(EmployeeDirectory.Validate(withUnit with { DirectionIds = [] }));
         }
 
         Assert.Equal("Лишнее направление", EmployeeDirectory.Validate(Data(null, direction: Direction))!.Title);
@@ -53,16 +54,9 @@ public class SignatoryRulesTests
     }
 
     [Fact]
-    public void Seat_of_chair_is_the_direction()
+    public void Unit_seat_is_only_for_department_heads_and_institute_directors()
     {
-        var other = Guid.NewGuid();
-
-        Assert.Equal($"umk_chair:{Direction}", EmployeeDirectory.SeatOf(SignatoryRoles.UmkChair, null, null, Direction));
-        Assert.NotEqual(EmployeeDirectory.SeatOf(SignatoryRoles.UmkChair, null, null, Direction),
-            EmployeeDirectory.SeatOf(SignatoryRoles.UmkChair, null, null, other));
-        // Председатель без направления места не занимает: таких записей может быть несколько.
         Assert.Null(EmployeeDirectory.SeatOf(SignatoryRoles.UmkChair, null, null));
-        // Места заведующего и директора — как были.
         Assert.Equal($"department_head:{Department}", EmployeeDirectory.SeatOf(SignatoryRoles.DepartmentHead, Department, null));
         Assert.Equal($"institute_director:{Institute}", EmployeeDirectory.SeatOf(SignatoryRoles.InstituteDirector, null, Institute));
         Assert.Null(EmployeeDirectory.SeatOf(SignatoryRoles.Rector, null, null));
@@ -74,12 +68,13 @@ public class SignatoryRulesTests
     public void Vacated_chair_loses_the_direction_with_the_seat(string? identitySubject, bool staysActive)
     {
         var chair = ChairData.NewEmployee(SignatoryRoles.UmkChair, Direction);
+        ChairData.AddDirection(chair, Guid.NewGuid());
         chair.OfficialDesignation = "Председатель УМК направления";
         chair.IdentitySubject = identitySubject;
 
         EmployeeDirectory.Vacate(chair, DateTimeOffset.UtcNow);
 
-        // Место (название, категория, направление) снято: без категории направление нарушило бы ck_users_direction_scope.
-        Assert.Equal((null, null, null, staysActive), (chair.OfficialDesignation, chair.SignatoryRole, chair.DirectionId, chair.IsActive));
+        Assert.Equal((null, null, staysActive), (chair.OfficialDesignation, chair.SignatoryRole, chair.IsActive));
+        Assert.Empty(chair.UmkChairDirections);
     }
 }

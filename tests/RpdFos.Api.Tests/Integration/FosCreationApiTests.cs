@@ -2,14 +2,17 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DocumentFormat.OpenXml.Wordprocessing;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RpdFos.Api.Features.Approvals;
 using RpdFos.Api.Features.Documents;
 using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
 using RpdFos.Core.Documents;
 using RpdFos.Core.DocumentTypes;
+using RpdFos.Core.Printing;
 using Xunit;
 using static RpdFos.Api.Tests.Integration.DocumentCircles;
 using S = RpdFos.Core.Documents.DocumentStatuses;
@@ -26,6 +29,63 @@ namespace RpdFos.Api.Tests.Integration;
 [Collection(DatabaseCollection.Name)]
 public class FosCreationApiTests(DatabaseFixture fixture) : AssignmentTestBase(fixture)
 {
+    [Fact]
+    public async Task Two_directions_of_one_department_share_printed_signatories_and_the_fos_chair()
+    {
+        var plans = new[] { await IsolatedPlanAsync("Б1.О.13"), await IsolatedPlanAsync("Б1.О.13") };
+        var (author, _) = await AccountAsync(App, AppRoles.Teacher);
+        var (methodist, _) = await AccountAsync(App, AppRoles.Methodist);
+        var (chairClient, chair) = await AccountAsync(App, AppRoles.Approver, "Умков Председатель Обезличенный");
+        var discipline = plans[0].Disciplines.Single();
+        Assert.NotNull(discipline.DepartmentId);
+        Assert.Equal(discipline.DepartmentId, plans[1].Disciplines.Single().DepartmentId);
+        var (_, head) = await DocumentData.SignatoryAsync(App, discipline.Id, SignatoryRoles.DepartmentHead);
+        var (_, umu) = await DocumentData.SignatoryAsync(App, discipline.Id, SignatoryRoles.UmuHead);
+        Employee? director = null;
+        await App.WithDbAsync(async db =>
+        {
+            var instituteId = await db.Departments.Where(d => d.Id == discipline.DepartmentId).Select(d => d.InstituteId).SingleAsync();
+            Assert.NotNull(instituteId);
+            director = await db.Employees.SingleAsync(e => e.IsActive && e.SignatoryRole == SignatoryRoles.InstituteDirector && e.InstituteId == instituteId);
+
+            var row = await db.Employees.SingleAsync(e => e.Id == chair.Id);
+            row.SignatoryRole = SignatoryRoles.UmkChair;
+            foreach (var plan in plans)
+            {
+                var directionId = await db.CurriculumPlans.Where(p => p.Id == plan.Rpd.CurriculumPlanId).Select(p => p.DirectionId).SingleAsync();
+                ChairData.AddDirection(row, directionId);
+            }
+            await db.SaveChangesAsync();
+        });
+
+        foreach (var plan in plans)
+        {
+            var disciplineId = plan.Disciplines.Single().Id;
+            var rpd = await FilledRpdAsync(author, plan.Rpd.Id, disciplineId);
+            await ExpectAsync(author.PostAsJsonAsync(Url(rpd, "submit"), new DocumentVersionRequest(rpd.Document.Version)), S.UnderReview);
+            var fos = await CreatedAsync(author, plan.Fos.Id, disciplineId, rpd.Document.Id);
+            var version = await FosCycleApiTests.FillFosAsync(author, fos);
+            version = await ExpectAsync(author.PostAsJsonAsync(Url(fos, "submit"), new DocumentVersionRequest(version)), S.UnderReview);
+            await ExpectAsync(methodist.PostAsJsonAsync(Url(fos, "accept"), new DocumentVersionRequest(version)), S.Approval);
+
+            var circle = (await DetailsAsync(methodist, fos.Document.Id)).Approval!;
+            Assert.Equal([(SignatoryRoles.UmuHead, (Guid?)umu.Id), (SignatoryRoles.UmkChair, (Guid?)chair.Id)],
+                circle.Seats.Select(s => (s.Role, s.SignatoryId)));
+            Assert.All(circle.Seats, seat => Assert.True(seat.CanSign));
+            Assert.Contains((await chairClient.GetFromJsonAsync<List<ApprovalQueueItem>>("/api/approvals"))!, item => item.Id == fos.Document.Id);
+
+            foreach (var document in new[] { rpd, fos })
+            {
+                var item = await DocxGenerationTests.PrintAsync(author, document);
+                using var docx = await DocxGenerationTests.DownloadAsync(author, document, item);
+                var printed = docx.MainDocumentPart!.Document!.Body!.Descendants<Text>().Select(t => t.Text).ToList();
+                foreach (var signatory in new[] { chair, head, umu, director! })
+                    Assert.Contains(PrintNames.NoBreak(signatory.NameForDocument), printed);
+                Assert.DoesNotContain(item.Warnings, w => w.Contains("Не найден подписант"));
+            }
+        }
+    }
+
     [Fact]
     public async Task The_rpd_author_creates_a_fos_with_the_title_from_the_plan_and_a_snapshot_of_the_rpd()
     {

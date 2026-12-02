@@ -119,7 +119,8 @@ public sealed class UmkChairResolver : SignatoryResolver
     protected override Task<Employee?> FindAsync(string rule, SignatoryContext context, CancellationToken ct) =>
         context.DirectionId is not Guid directionId
             ? Task.FromResult<Employee?>(null)
-            : FirstAsync(context.Db.Employees.Where(e => e.SignatoryRole == SignatoryRoles.UmkChair && e.DirectionId == directionId), ct);
+            : FirstAsync(context.Db.Employees.Where(e => e.SignatoryRole == SignatoryRoles.UmkChair &&
+                e.UmkChairDirections.Any(x => x.DirectionId == directionId && x.IsActive)), ct);
 
     protected override string? Scope(SignatoryContext context) =>
         context.DirectionCode is { } code ? $"для направления {code}" : null;

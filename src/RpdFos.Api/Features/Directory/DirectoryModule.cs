@@ -231,32 +231,33 @@ public record DirectoryPersonItem(Guid Id, string ShortName, string NameForDocum
 
 /// <summary>
 /// Запись справочника для страницы администратора: «Фамилия И. О.», подпись, должность, официальное название,
-/// подразделение или направление подготовки (председатель УМК), категория подписанта (код и название),
+/// подразделение или направления подготовки (председатель УМК), категория подписанта (код и название),
 /// учётная запись (email), «активна».
 /// </summary>
 public record DirectoryEntry(
     Guid Id, string ShortName, string NameForDocument, string? FullName, string? Email, string? Position, string? AcademicDegree,
     string? OfficialDesignation, string? SignatoryRole, string? SignatoryRoleTitle, Guid? DepartmentId, Guid? InstituteId,
-    string? Unit, string? Account, bool IsActive, Guid? DirectionId = null)
+    string? Unit, string? Account, bool IsActive, List<DirectionItem> Directions)
 {
     public static async Task<List<DirectoryEntry>> ListAsync(IQueryable<Employee> query, AppDbContext db, CancellationToken ct) =>
         (await query.Select(e => new DirectoryEntry(
             e.Id, e.ShortName, e.NameForDocument, e.FullName, e.Email, e.Position, e.AcademicDegree, e.OfficialDesignation,
             e.SignatoryRole, null, e.DepartmentId, e.InstituteId,
             db.Departments.Where(d => d.Id == e.DepartmentId).Select(d => d.ShortName).FirstOrDefault()
-                ?? db.Institutes.Where(i => i.Id == e.InstituteId).Select(i => i.ShortName ?? i.Code).FirstOrDefault()
-                ?? db.StudyDirections.Where(s => s.Id == e.DirectionId).Select(s => s.Code + " " + s.Name).FirstOrDefault(),
-            e.IdentitySubject == null ? null : e.Email, e.IsActive, e.DirectionId)).ToListAsync(ct))
+                ?? db.Institutes.Where(i => i.Id == e.InstituteId).Select(i => i.ShortName ?? i.Code).FirstOrDefault(),
+            e.IdentitySubject == null ? null : e.Email, e.IsActive,
+            e.UmkChairDirections.OrderBy(x => x.Direction.Code).ThenBy(x => x.Direction.Name)
+                .Select(x => new DirectionItem(x.DirectionId, x.Direction.Code, x.Direction.Name)).ToList())).ToListAsync(ct))
         .Select(x => x with { SignatoryRoleTitle = x.SignatoryRole is { } r ? SignatoryRoles.Title(r) : null }).ToList();
 }
 
-/// <summary>Поля записи справочника в запросе страницы администратора; направление — только у председателя УМК.</summary>
+/// <summary>Поля записи справочника в запросе страницы администратора.</summary>
 public record EmployeeRequest(
     string ShortName, string? NameForDocument, string? FullName, string? Email, string? Position, string? AcademicDegree,
-    string? OfficialDesignation, string? SignatoryRole, Guid? DepartmentId, Guid? InstituteId, Guid? DirectionId = null)
+    string? OfficialDesignation, string? SignatoryRole, Guid? DepartmentId, Guid? InstituteId, Guid[]? DirectionIds = null)
 {
     public EmployeeData ToData() => new(ShortName ?? "", NameForDocument, FullName, Email, Position, AcademicDegree,
-        OfficialDesignation, string.IsNullOrEmpty(SignatoryRole) ? null : SignatoryRole, DepartmentId, InstituteId, DirectionId);
+        OfficialDesignation, string.IsNullOrEmpty(SignatoryRole) ? null : SignatoryRole, DepartmentId, InstituteId, DirectionIds);
 }
 
 /// <summary>Смена человека на должности: выбранная запись (<paramref name="SuccessorId"/>) или новый сотрудник.</summary>

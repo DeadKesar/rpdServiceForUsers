@@ -30,13 +30,21 @@ public static class ChairData
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var now = DateTimeOffset.UtcNow;
-        return new Employee
+        var employee = new Employee
         {
             ShortName = $"Умков{suffix} У. М.", NameForDocument = $"У. М. Умков{suffix}", Position = "Председатель УМК",
-            SignatoryRole = role, DirectionId = directionId, DepartmentId = departmentId, IsActive = active, CanLogin = false,
+            SignatoryRole = role, DepartmentId = departmentId, IsActive = active, CanLogin = false,
             CreatedAt = now, UpdatedAt = now
         };
+        if (directionId is Guid id) AddDirection(employee, id);
+        return employee;
     }
+
+    public static void AddDirection(Employee chair, Guid directionId) =>
+        chair.UmkChairDirections.Add(new EmployeeUmkChairDirection
+        {
+            EmployeeId = chair.Id, DirectionId = directionId, IsActive = chair.IsActive
+        });
 
     /// <summary>Председатель УМК направления; без направления — запись, какую допускает база, но не принимает страница справочника.</summary>
     public static async Task<Employee> AddChairAsync(AppDbContext db, Guid? directionId, bool active = true)

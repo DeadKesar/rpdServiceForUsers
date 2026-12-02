@@ -84,6 +84,7 @@ public sealed class EmployeeImport(AppDbContext db, DateTimeOffset now, Action<s
         // Ключ — официальное название (должность) среди активных записей.
         var existing = await db.Employees
             .Where(e => e.IsActive && e.OfficialDesignation != null && designations.Contains(e.OfficialDesignation))
+            .Include(e => e.UmkChairDirections)
             .ToDictionaryAsync(e => e.OfficialDesignation!, ct);
 
         var replaced = 0;
@@ -99,12 +100,11 @@ public sealed class EmployeeImport(AppDbContext db, DateTimeOffset now, Action<s
         // Уникальные индексы должности и места подписанта: прежнюю запись освободить до вставки новой.
         if (replaced > 0) await db.SaveChangesAsync(ct);
 
-        // Занятые места подписантов: заведующий — один на кафедру, директор — один на институт, председатель УМК — один
-        // на направление.
+        // Файл назначает места подписантов в подразделениях. Назначений председателя УМК в нём нет.
         var taken = (await db.Employees.Where(e => e.IsActive && e.SignatoryRole != null)
-                .Select(e => new { e.OfficialDesignation, e.SignatoryRole, e.DepartmentId, e.InstituteId, e.DirectionId }).ToListAsync(ct))
+                .Select(e => new { e.OfficialDesignation, e.SignatoryRole, e.DepartmentId, e.InstituteId }).ToListAsync(ct))
             .Where(x => x.OfficialDesignation is null || !designations.Contains(x.OfficialDesignation))
-            .Select(x => EmployeeDirectory.SeatOf(x.SignatoryRole, x.DepartmentId, x.InstituteId, x.DirectionId))
+            .Select(x => EmployeeDirectory.SeatOf(x.SignatoryRole, x.DepartmentId, x.InstituteId))
             .OfType<string>().ToHashSet();
 
         var (added, updated) = (0, 0);
@@ -152,9 +152,8 @@ public sealed class EmployeeImport(AppDbContext db, DateTimeOffset now, Action<s
             employee.SignatoryRole = role;
             employee.DepartmentId = departmentId;
             employee.InstituteId = instituteId;
-            // Направление есть только у председателя УМК (ck_users_direction_scope): файл категорию переопределяет,
-            // а направления в нём нет — оно остаётся лишь у записи, чья категория так и осталась председателем.
-            if (role != SignatoryRoles.UmkChair) employee.DirectionId = null;
+            // При смене категории назначения председателя освобождаются вместе с прежней ролью.
+            if (role != SignatoryRoles.UmkChair) employee.UmkChairDirections.Clear();
             employee.UpdatedAt = now;
         }
         return new(added, updated, replaced);

@@ -128,8 +128,8 @@
                         }
                     </select>
                 </div>
-                @* Оргструктура по категории (как ck_users_signatory_scope и ck_users_direction_scope): заведующий — кафедра,
-                   директор — институт, председатель УМК — направление подготовки (обязательное), подписанты уровня
+                @* Оргструктура по категории: заведующий — кафедра, директор — институт,
+                   председатель УМК — одно или несколько направлений подготовки, подписанты уровня
                    университета — без подразделения. *@
                 @if (UnitOf(editing.SignatoryRole) is "department" or "")
                 {
@@ -159,17 +159,22 @@
                 }
                 @if (UnitOf(editing.SignatoryRole) == "direction")
                 {
-                    <div class="col-md-6">
-                        <label class="form-label small mb-0">Направление подготовки *</label>
-                        <select class="form-select form-select-sm" @bind="editing.DirectionId">
-                            <option value="">—</option>
+                    <fieldset class="col-md-6">
+                        <legend class="form-label small mb-0">Направления подготовки *</legend>
+                        <div class="border rounded px-2 py-1 overflow-auto" style="max-height: 12rem">
                             @foreach (var d in units?.Directions ?? [])
                             {
-                                <option value="@d.Id">@d.Code @d.Name</option>
+                                var inputId = $"direction-{d.Id}";
+                                <div class="form-check" @key="d.Id">
+                                    <input class="form-check-input" type="checkbox" id="@inputId"
+                                           checked="@editing.DirectionIds.Contains(d.Id)"
+                                           @onchange="e => editing.SetDirection(d.Id, e.Value is true)" />
+                                    <label class="form-check-label" for="@inputId">@d.Code @d.Name</label>
+                                </div>
                             }
-                        </select>
-                        <div class="form-text">Лист согласования РПД и ФОС этого направления подписывает председатель с этой записью.</div>
-                    </div>
+                        </div>
+                        <div class="form-text">Выберите хотя бы одно направление. Председатель подписывает РПД и ФОС выбранных направлений.</div>
+                    </fieldset>
                 }
             </div>
             <div class="mt-2">
@@ -248,7 +253,7 @@ else
             <thead>
                 <tr>
                     <th>Фамилия И. О.</th><th>Подпись в документах</th><th>Должность</th><th>Официальное название</th>
-                    <th>Кафедра / институт / направление</th><th>Категория подписанта</th><th>Учётная запись</th><th>Активна</th><th></th>
+                    <th>Кафедра / институт / направления</th><th>Категория подписанта</th><th>Учётная запись</th><th>Активна</th><th></th>
                 </tr>
             </thead>
             <tbody>
@@ -261,10 +266,18 @@ else
                         <td>@e.Position</td>
                         <td>@e.OfficialDesignation</td>
                         <td>
-                            @* Председатель УМК без направления документов не подписывает: правило листа согласования ищет по направлению. *@
-                            @if (e.SignatoryRole == "umk_chair" && e.DirectionId is null)
+                            @if (e.Directions.Count > 0)
                             {
-                                <span class="text-warning-emphasis" title="Правило листа согласования такую запись не находит: выберите направление в «Изменить»">направление не задано</span>
+                                <ul class="list-unstyled mb-0">
+                                    @foreach (var direction in e.Directions)
+                                    {
+                                        <li>@direction.Code @direction.Name</li>
+                                    }
+                                </ul>
+                            }
+                            else if (e.SignatoryRole == "umk_chair")
+                            {
+                                <span class="text-warning-emphasis" title="Выберите хотя бы одно направление в «Изменить»">направления не заданы</span>
                             }
                             else
                             {
@@ -371,7 +384,7 @@ else
         Id = e.Id, ShortName = e.ShortName, NameForDocument = e.NameForDocument, FullName = e.FullName, Email = e.Email,
         Position = e.Position, AcademicDegree = e.AcademicDegree, OfficialDesignation = e.OfficialDesignation,
         SignatoryRole = e.SignatoryRole ?? "", DepartmentId = e.DepartmentId?.ToString() ?? "", InstituteId = e.InstituteId?.ToString() ?? "",
-        DirectionId = e.DirectionId?.ToString() ?? "", Account = e.Account
+        DirectionIds = e.Directions.Select(d => d.Id).ToHashSet(), Account = e.Account
     }, null, null);
 
     private void StartReplace(Entry e) => (replacing, editing, newcomer, successorId, newcomerShort, newcomerFull, message) =
@@ -387,8 +400,7 @@ else
             SignatoryRole = string.IsNullOrEmpty(f.SignatoryRole) ? null : f.SignatoryRole,
             DepartmentId = unit is "department" or "" && Guid.TryParse(f.DepartmentId, out var d) ? d : (Guid?)null,
             InstituteId = unit == "institute" && Guid.TryParse(f.InstituteId, out var i) ? i : (Guid?)null,
-            // Направление уходит только с категорией председателя УМК: выбранное и забытое при смене категории не передаётся.
-            DirectionId = unit == "direction" && Guid.TryParse(f.DirectionId, out var direction) ? direction : (Guid?)null
+            DirectionIds = unit == "direction" ? f.DirectionIds.ToArray() : []
         };
         await RunAsync(() => f.Id is Guid id
                 ? Http.PutAsJsonAsync($"api/admin/directory/records/{id}", body)
@@ -523,14 +535,20 @@ else
         public string SignatoryRole { get; set; } = "";
         public string DepartmentId { get; set; } = "";
         public string InstituteId { get; set; } = "";
-        public string DirectionId { get; set; } = "";
+        public HashSet<Guid> DirectionIds { get; init; } = [];
         public string? Account { get; set; }
+
+        public void SetDirection(Guid id, bool selected)
+        {
+            if (selected) DirectionIds.Add(id);
+            else DirectionIds.Remove(id);
+        }
     }
 
     private sealed record Entry(
         Guid Id, string ShortName, string NameForDocument, string? FullName, string? Email, string? Position, string? AcademicDegree,
         string? OfficialDesignation, string? SignatoryRole, string? SignatoryRoleTitle, Guid? DepartmentId, Guid? InstituteId,
-        string? Unit, string? Account, bool IsActive, Guid? DirectionId);
+        string? Unit, string? Account, bool IsActive, List<DirectionItem> Directions);
 
     private sealed record UnitItem(Guid Id, string Name, string ShortName);
     private sealed record DirectionItem(Guid Id, string Code, string Name);

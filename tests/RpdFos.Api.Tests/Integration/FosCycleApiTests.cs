@@ -321,7 +321,8 @@ public class FosCycleApiTests(DatabaseFixture fixture) : AssignmentTestBase(fixt
             var directionId = await db.Disciplines.Where(d => d.Id == disciplineId)
                 .Join(db.CurriculumPlans, d => d.CurriculumPlanId, p => p.Id, (d, p) => p.DirectionId).SingleAsync();
             var row = await db.Employees.SingleAsync(e => e.Id == record.Id);
-            (row.SignatoryRole, row.DirectionId) = (SignatoryRoles.UmkChair, directionId);
+            row.SignatoryRole = SignatoryRoles.UmkChair;
+            ChairData.AddDirection(row, directionId);
             await db.SaveChangesAsync();
         });
         return new TemporaryChair(App, client, record);
@@ -333,7 +334,12 @@ public class FosCycleApiTests(DatabaseFixture fixture) : AssignmentTestBase(fixt
         public Employee Record { get; } = record;
 
         public async ValueTask DisposeAsync() => await app.WithDbAsync(async db =>
-            await db.Employees.Where(e => e.Id == Record.Id).ExecuteUpdateAsync(s => s.SetProperty(e => e.IsActive, false)));
+        {
+            var row = await db.Employees.Include(e => e.UmkChairDirections).SingleAsync(e => e.Id == Record.Id);
+            row.IsActive = false;
+            foreach (var direction in row.UmkChairDirections) direction.IsActive = false;
+            await db.SaveChangesAsync();
+        });
     }
 
     /// <summary>То же для РПД, созданной на основе прежней: сначала заполнение.</summary>
@@ -393,7 +399,7 @@ public class FosCycleApiTests(DatabaseFixture fixture) : AssignmentTestBase(fixt
         return (fos, await FillFosAsync(c.Author, fos));
     }
 
-    private static async Task<int> FillFosAsync(HttpClient author, DocumentDetails fos, string? figure = null)
+    internal static async Task<int> FillFosAsync(HttpClient author, DocumentDetails fos, string? figure = null)
     {
         var payload = JsonNode.Parse(fos.Payload.GetRawText())!;
         var codes = payload["competence_indicators"]!.AsArray().Select(i => (string)i!["code"]!).ToList();
