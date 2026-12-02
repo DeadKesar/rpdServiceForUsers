@@ -136,8 +136,7 @@
                 await LoadAsync();
                 return;
             }
-            var problem = await response.Content.ReadFromJsonAsync<Problem>();
-            (messageIsError, message) = (true, problem?.Detail is { } d ? $"{problem.Title}. {d}" : problem?.Title ?? $"Ответ сервера: {(int)response.StatusCode}");
+            (messageIsError, message) = (true, await ApiErrorClassifier.FormatFailureAsync(response, "Действие не выполнено"));
         }
         catch (AccessTokenNotAvailableException e)
         {
@@ -150,5 +149,4 @@
     }
 
     private sealed record Applied(List<string> Warnings);
-    private sealed record Problem(string? Title, string? Detail);
 }

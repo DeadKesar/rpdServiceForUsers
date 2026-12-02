@@ -322,12 +322,8 @@ else
         (await response.Content.ReadFromJsonAsync<List<NotificationSettingItem>>() ?? [])
         .Select(s => new SettingRow { EventType = s.EventType, Title = s.Title, InApp = s.InApp, Mail = s.Mail }).ToList();
 
-    private static async Task<string> ProblemTextAsync(HttpResponseMessage response, string what)
-    {
-        var problem = await response.Content.ReadFromJsonAsync<DocumentProblem>();
-        return problem?.Detail is { } detail ? $"{problem.Title}. {detail}"
-            : problem?.Title ?? $"{what} (код ответа {(int)response.StatusCode}).";
-    }
+    private static Task<string> ProblemTextAsync(HttpResponseMessage response, string what) =>
+        ApiErrorClassifier.FormatFailureAsync(response, what);
 
     // Строка таблицы: значения правятся на месте и уходят на сервер кнопкой «Сохранить».
     private sealed class SettingRow

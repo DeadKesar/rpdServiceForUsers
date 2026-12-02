@@ -8,6 +8,7 @@
 @using System.Text.RegularExpressions
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.WebAssembly.Authentication
+@using RpdFos.Web.Documents
 @using RpdFos.Web.Models
 @inject HttpClient Http
 @inject NavigationManager Navigation
@@ -32,7 +33,13 @@
 {
     @if (message is not null)
     {
-        <div class="alert alert-danger">@message</div>
+        <div class="alert alert-danger d-flex flex-wrap align-items-center justify-content-between gap-2" role="alert">
+            <span>@message</span>
+            @if (retryAction is not null)
+            {
+                <button type="button" class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="RetryAsync">Повторить</button>
+            }
+        </div>
     }
     else
     {
@@ -561,8 +568,14 @@ else
 
     @if (message is not null)
     {
-        <div class="alert @(messageIsError ? "alert-danger" : "alert-info") py-2">
-            @message
+        <div class="alert @(messageIsError ? "alert-danger" : "alert-info") py-2" role="alert">
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <span>@message</span>
+                @if (retryAction is not null)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="RetryAsync">Повторить</button>
+                }
+            </div>
             @if (fieldErrors.Count > 0)
             {
                 <ul class="mb-0 mt-1">
@@ -667,21 +680,23 @@ else
 
     [Parameter] public Guid Id { get; set; }
 
+    private readonly DocumentSaveSession session = new();
     private DocumentDetails? details;
     private JsonObject? payload;
     private SchemaContext? context;
     private List<SectionState> sections = [];
     private string? current;
-    private int version;
-    private string statusTitle = "";
-    private bool dirty;
-    // Счётчик правок: сохранение снимает признак, только если за время запроса не было новых.
-    private int edits;
-    private bool busy;
-    private bool conflict;
-    private DateTimeOffset? savedAt;
+    private int version => session.Version;
+    private string statusTitle => session.StatusTitle;
+    private bool dirty => session.Dirty;
+    private int edits => session.Edits;
+    private bool actionBusy;
+    private bool busy => actionBusy || session.Busy;
+    private bool conflict => session.Conflict;
+    private DateTimeOffset? savedAt => session.SavedAt;
     private string? message;
     private bool messageIsError;
+    private Func<Task>? retryAction;
     private List<FieldError> fieldErrors = [];
     private string? copied;
     private Timer? timer;
@@ -705,8 +720,7 @@ else
     private DirectoryPerson? transferTo;
     private string? transferReason;
     // Заголовок плашки конфликта: документ взял на проверку методист (этап 6, A1) — иначе «изменён в другой сессии».
-    private string? conflictTitle;
-    private const string TakenByReviewer = "Документ взят на проверку методистом";
+    private string? conflictTitle => session.ConflictTitle;
     private string? scrollTo;
 
     private int OpenComments => comments.Count(c => !c.IsResolved);
@@ -734,20 +748,27 @@ else
             var response = await Http.GetAsync($"api/documents/{Id}");
             if (!response.IsSuccessStatusCode)
             {
-                details = null;
-                message = await ProblemTextAsync(response, "Документ не открылся");
+                if (details is null || response.StatusCode == HttpStatusCode.NotFound) details = null;
+                await ShowHttpFailureAsync(response, "Документ не открылся", LoadAsync);
                 return;
             }
-            details = (await response.Content.ReadFromJsonAsync<DocumentDetails>())!;
+            var loaded = (await response.Content.ReadFromJsonAsync<DocumentDetails>())!;
+            var loadedComments = await Http.GetFromJsonAsync<List<CommentItem>>($"api/documents/{Id}/comments") ?? [];
+            details = loaded;
+            comments = loadedComments;
         }
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
             return;
         }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            ShowException(e, LoadAsync);
+            return;
+        }
 
         payload = JsonNode.Parse(details.Payload.GetRawText())!.AsObject();
-        comments = await Http.GetFromJsonAsync<List<CommentItem>>($"api/documents/{Id}/comments") ?? [];
         context = new SchemaContext(details.Schema, payload, details.Metadata, OnChanged, OnEdited)
         {
             DocumentId = Id, Locked = !details.Editable, Comments = comments, CanComment = details.Actions.Comment,
@@ -762,11 +783,10 @@ else
             SectionCheckRequested = () => _ = InvokeAsync(CheckSectionAsync)
         };
         sections = details.Metadata.Sections.ToList();
-        version = details.Document.Version;
-        statusTitle = details.Document.StatusTitle;
+        session.Reset(details.Document.Version, details.Document.Status, details.Document.StatusTitle);
         current = sections.Any(s => s.Key == current) ? current : sections.FirstOrDefault(s => s.Visible)?.Key;
-        (dirty, conflict, copied, fieldErrors, returning, returnComment) = (false, false, null, [], false, null);
-        (taking, takeReason, conflictTitle) = (false, null, null);
+        (message, messageIsError, retryAction, copied, fieldErrors, returning, returnComment) = (null, false, null, null, [], false, null);
+        (taking, takeReason) = (false, null);
         (rejecting, rejectComment) = (false, null);
         (correcting, correctionReason, forcing, forceStatus, forceComment) = (false, null, false, null, null);
         (transferring, transferSurname, transferCandidates, transferTo, transferReason) = (false, "", null, null, null);
@@ -910,7 +930,12 @@ else
     private async Task DeleteAsync()
     {
         if (!await confirm.AskAsync($"Удалить черновик «{details!.Document.DisciplineName}»?", "Удаление черновика", danger: true)) return;
-        busy = true;
+        await DeleteConfirmedAsync();
+    }
+
+    private async Task DeleteConfirmedAsync()
+    {
+        actionBusy = true;
         try
         {
             var response = await Http.DeleteAsync($"api/documents/{Id}?version={version}");
@@ -918,26 +943,36 @@ else
             {
                 // Документа больше нет: до перехода страница перерисуется ещё раз, и панель печати не должна
                 // запрашивать задачи удалённого документа (404).
-                (dirty, details, context) = (false, null, null);
+                session.MarkClean();
+                (details, context, retryAction) = (null, null, null);
                 Navigation.NavigateTo("documents");
                 return;
             }
-            var problem = await ReadProblemAsync(response);
-            if (IsConflict(response, problem))
+            if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.NotFound)
             {
-                conflict = true;
+                await ShowHttpFailureAsync(response, "Черновик не удалён", DeleteConfirmedAsync);
                 return;
             }
-            (messageIsError, message, fieldErrors) = (true,
-                problem?.Detail is { } detail ? $"{problem.Title}. {detail}" : problem?.Title ?? $"Черновик не удалён (код ответа {(int)response.StatusCode}).", []);
+            var problem = await ApiErrorClassifier.ReadProblemAsync(response);
+            if (session.TryMarkConflict(response, problem))
+            {
+                retryAction = null;
+                return;
+            }
+            (messageIsError, message, fieldErrors, retryAction) = (true,
+                problem?.Detail is { } detail ? $"{problem.Title}. {detail}" : problem?.Title ?? $"Черновик не удалён (код ответа {(int)response.StatusCode}).", [], null);
         }
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
         }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            ShowException(e, DeleteConfirmedAsync);
+        }
         finally
         {
-            busy = false;
+            actionBusy = false;
         }
     }
 
@@ -1014,11 +1049,15 @@ else
         {
             var response = await Http.PostAsJsonAsync($"api/documents/{Id}/means-suggestions", new { covered });
             if (response.IsSuccessStatusCode) return await response.Content.ReadFromJsonAsync<MeansSuggestionResult>();
-            (messageIsError, message, fieldErrors) = (true, await ProblemTextAsync(response, "Подбор не выполнен"), []);
+            await ShowHttpFailureAsync(response, "Подбор не выполнен");
         }
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            ShowException(e);
         }
         StateHasChanged();
         return null;
@@ -1033,13 +1072,20 @@ else
         {
             var response = await Http.GetAsync($"api/directory/teachers?surname={Uri.EscapeDataString(transferSurname.Trim())}");
             if (response.IsSuccessStatusCode)
+            {
                 transferCandidates = await response.Content.ReadFromJsonAsync<List<DirectoryPerson>>() ?? [];
+                retryAction = null;
+            }
             else
-                (messageIsError, message, fieldErrors) = (true, await ProblemTextAsync(response, "Поиск не выполнен"), []);
+                await ShowHttpFailureAsync(response, "Поиск не выполнен", SearchTeachersAsync);
         }
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            ShowException(e, SearchTeachersAsync);
         }
     }
 
@@ -1067,7 +1113,7 @@ else
     private async Task<DocumentReviewed?> ChangeStatusAsync(string action, object body, string done,
         Func<DocumentReviewed, string>? doneBy = null)
     {
-        busy = true;
+        actionBusy = true;
         try
         {
             var response = await Http.PostAsJsonAsync($"api/documents/{Id}/{action}", body);
@@ -1075,19 +1121,26 @@ else
             {
                 await LoadAsync();
                 var text = doneBy?.Invoke(reviewed) ?? done;
-                (messageIsError, message) = (false, text.Length > 0 ? text : null);
+                (messageIsError, message, retryAction) = (false, text.Length > 0 ? text : null, null);
                 return reviewed;
             }
 
-            var problem = await ReadProblemAsync(response);
-            if (IsConflict(response, problem))
+            if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.NotFound)
             {
-                conflict = true;
+                await ShowHttpFailureAsync(response, "Не выполнено", () => ChangeStatusAsync(action, body, done, doneBy));
+                return null;
+            }
+
+            var problem = await ApiErrorClassifier.ReadProblemAsync(response);
+            if (session.TryMarkConflict(response, problem))
+            {
+                retryAction = null;
                 return null;
             }
             messageIsError = true;
             message = problem?.Detail is { } detail ? $"{problem.Title}. {detail}" : problem?.Title ?? $"Не выполнено (код ответа {(int)response.StatusCode}).";
             fieldErrors = problem?.Errors ?? [];
+            retryAction = null;
             return null;
         }
         catch (AccessTokenNotAvailableException e)
@@ -1095,9 +1148,14 @@ else
             e.Redirect();
             return null;
         }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            ShowException(e, () => ChangeStatusAsync(action, body, done, doneBy));
+            return null;
+        }
         finally
         {
-            busy = false;
+            actionBusy = false;
         }
     }
 
@@ -1111,14 +1169,19 @@ else
             if (response.IsSuccessStatusCode && await response.Content.ReadFromJsonAsync<CommentItem>() is { } comment)
             {
                 comments.Add(comment);
+                retryAction = null;
                 StateHasChanged();
                 return true;
             }
-            (messageIsError, message, fieldErrors) = (true, await ProblemTextAsync(response, "Замечание не добавлено"), []);
+            await ShowHttpFailureAsync(response, "Замечание не добавлено");
         }
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            ShowException(e);
         }
         StateHasChanged();
         return false;
@@ -1130,21 +1193,27 @@ else
         {
             var response = await Http.PostAsync($"api/documents/{Id}/comments/{comment.Id}/resolve", null);
             if (response.IsSuccessStatusCode && await response.Content.ReadFromJsonAsync<CommentItem>() is { } resolved)
+            {
                 comments[comments.FindIndex(c => c.Id == comment.Id)] = resolved;
+                retryAction = null;
+            }
             else
-                (messageIsError, message, fieldErrors) = (true, await ProblemTextAsync(response, "Замечание не отмечено"), []);
+                await ShowHttpFailureAsync(response, "Замечание не отмечено", () => ResolveCommentAsync(comment));
         }
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            ShowException(e, () => ResolveCommentAsync(comment));
         }
         StateHasChanged();
     }
 
     private void OnChanged()
     {
-        edits++;
-        dirty = true;
+        session.MarkChanged();
         StateHasChanged();
     }
 
@@ -1152,9 +1221,7 @@ else
     // и переходе на другой сайт. Страница перерисовывается только при первой правке, а не на каждую клавишу.
     private void OnEdited()
     {
-        edits++;
-        if (dirty) return;
-        dirty = true;
+        if (!session.MarkEdited()) return;
         StateHasChanged();
     }
 
@@ -1163,102 +1230,90 @@ else
 
     private async Task AutoSaveAsync()
     {
-        if (dirty && !conflict && !busy) await SaveSectionAsync();
+        if (!dirty || conflict || busy) return;
+        await SaveSectionAsync();
         StateHasChanged();
+    }
+
+    private Task<bool> ConfirmReturnAsync(DocumentProblem problem)
+    {
+        var reasons = string.Join("\n", (problem.Errors ?? []).Select(e => $"• {PlaceTitle(e.Path)}: {e.Message}"));
+        return confirm.AskAsync(
+            $"После исправления документ не проходит проверку:\n{reasons}\n\nВернуть документ автору на доработку?", "Возврат автору");
     }
 
     /// <summary>Сохраняет текущий раздел; false — не сохранён (ошибки, конфликт): из раздела не уходим.</summary>
     private async Task<bool> SaveSectionAsync()
     {
-        if (!dirty) return true;
-        if (conflict || busy || current is null) return false;
-        busy = true;
-        try
+        var outcome = await session.SaveSectionAsync(Http, Id, current, payload, ConfirmReturnAsync);
+        switch (outcome.Status)
         {
-            var at = edits;
-            var value = JsonDocument.Parse(payload![current]?.ToJsonString() ?? "null").RootElement;
-            var response = await Http.PatchAsJsonAsync($"api/documents/{Id}/sections/{current}", new { version, value });
-            var problem = response.IsSuccessStatusCode ? null : await ReadProblemAsync(response);
-            // Исправление принятого документа его ломает (этап 5.2): причины — исправляющему, возврат автору — по согласию.
-            if (problem is { ConfirmReturn: true })
-            {
-                var reasons = string.Join("\n", (problem.Errors ?? []).Select(e => $"• {PlaceTitle(e.Path)}: {e.Message}"));
-                if (!await confirm.AskAsync(
-                        $"После исправления документ не проходит проверку:\n{reasons}\n\nВернуть документ автору на доработку?", "Возврат автору"))
-                {
-                    // Отказ — значение поля возвращается к прежнему: на сервере исправление не сохранено.
-                    await LoadAsync();
-                    (messageIsError, message) = (false, "Исправление отменено, значение возвращено к прежнему.");
-                    return true;
-                }
-                response = await Http.PatchAsJsonAsync($"api/documents/{Id}/sections/{current}", new { version, value, confirmReturn = true });
-                problem = response.IsSuccessStatusCode ? null : await ReadProblemAsync(response);
-            }
-            if (response.IsSuccessStatusCode && await response.Content.ReadFromJsonAsync<SectionSaved>() is { } saved)
-            {
+            case SectionSaveStatus.NotNeeded:
+                return true;
+            case SectionSaveStatus.Blocked:
+                return false;
+            case SectionSaveStatus.TokenUnavailable:
+                outcome.TokenException!.Redirect();
+                return false;
+            case SectionSaveStatus.CancelledByReviewer:
+                // Отказ — значение поля возвращается к прежнему: на сервере исправление не сохранено.
+                await LoadAsync();
+                (messageIsError, message, retryAction) = (false, "Исправление отменено, значение возвращено к прежнему.", null);
+                return true;
+            case SectionSaveStatus.ReturnedToAuthor:
                 // Документ ушёл автору — права и действия по новому статусу: документ перечитывается.
-                if (saved.Status != details!.Document.Status)
-                {
-                    await LoadAsync();
-                    (messageIsError, message) = (false, $"Документ возвращён автору на доработку, статус — «{saved.StatusTitle}».");
-                    return true;
-                }
-                version = saved.Version;
-                statusTitle = saved.StatusTitle;
-                savedAt = saved.SavedAt;
+                await LoadAsync();
+                (messageIsError, message, retryAction) = (false, $"Документ возвращён автору на доработку, статус — «{outcome.Saved!.StatusTitle}».", null);
+                return true;
+            case SectionSaveStatus.Saved:
+                var saved = outcome.Saved!;
                 // Правка одного раздела меняет заполненность и предупреждения других (тематический план сверяется
                 // с трудоёмкостью) — сервер присылает все разделы и историю исправлений полей из плана.
                 sections = saved.Sections ?? sections.Select(s => s.Key == saved.Section.Key ? saved.Section : s).ToList();
                 // Исправление трудоёмкости меняет состав разделов (этап 5.2): появившийся раздел должен получить поля.
                 // Поля узнают свои ошибки из Missing раздела — разделы в контексте обновляются при каждом сохранении.
                 context!.Metadata = context.Metadata with { Sections = sections, HiddenPaths = saved.HiddenPaths ?? context.Metadata.HiddenPaths };
-                // Сервер довёл производное (контактная работа, вид курсового проектирования) — содержимое с его
-                // значениями, иначе следующее сохранение вернуло бы прежние. Введённое во время запроса не трогаем.
-                if (saved.Payload is { ValueKind: JsonValueKind.Object } server && edits == at)
-                    foreach (var p in server.EnumerateObject())
-                        payload![p.Name] = JsonNode.Parse(p.Value.GetRawText());
                 if (saved.PlanCorrections is { } corrections)
                 {
                     details = details! with { PlanCorrections = corrections };
                     context!.Corrections = corrections;
                 }
-                // Введённое во время запроса в сохранённое значение не попало — признак остаётся.
-                (dirty, message, fieldErrors) = (edits != at, null, []);
+                (message, fieldErrors, retryAction) = (null, [], null);
                 // Сервер переписал места замечаний вслед за своими записями (этап 8, A14) — берём их как сохранены.
-                if (comments.Count > 0 && await Http.GetFromJsonAsync<List<CommentItem>>($"api/documents/{Id}/comments") is { } fresh)
+                if (comments.Count > 0)
                 {
-                    comments.Clear();
-                    comments.AddRange(fresh);
+                    try
+                    {
+                        if (await Http.GetFromJsonAsync<List<CommentItem>>($"api/documents/{Id}/comments") is { } fresh)
+                        {
+                            comments.Clear();
+                            comments.AddRange(fresh);
+                        }
+                    }
+                    catch (AccessTokenNotAvailableException e)
+                    {
+                        e.Redirect();
+                    }
+                    catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+                    {
+                        // Раздел уже сохранён: сбой обновления списка замечаний не должен сбрасывать состояние сохранения.
+                    }
+                }
+                if (planSaveQueued)
+                {
+                    planSaveQueued = false;
+                    _ = InvokeAsync(SavePlanCorrectionAsync);
                 }
                 return true;
-            }
-
-            if (IsConflict(response, problem))
-            {
-                conflict = true;
-                message = null;
-                return false;
-            }
-            messageIsError = true;
-            message = problem?.Title ?? $"Раздел не сохранён (код ответа {(int)response.StatusCode}).";
-            fieldErrors = problem?.Errors ?? [];
-            if (fieldErrors.Count == 0 && problem?.Detail is { } detail) message += ". " + detail;
-            return false;
-        }
-        catch (AccessTokenNotAvailableException e)
-        {
-            e.Redirect();
-            return false;
-        }
-        finally
-        {
-            busy = false;
-            // Исправление поля из плана пришло во время сохранения — сохраняем его следом.
-            if (planSaveQueued)
-            {
+            case SectionSaveStatus.Conflict:
+                (message, retryAction) = (null, null);
                 planSaveQueued = false;
-                _ = InvokeAsync(SavePlanCorrectionAsync);
-            }
+                return false;
+            default:
+                (messageIsError, message, fieldErrors) = (true, outcome.Message, outcome.Errors ?? []);
+                retryAction = outcome.CanRetry ? () => SaveSectionAsync() : null;
+                planSaveQueued = false;
+                return false;
         }
     }
 
@@ -1278,7 +1333,17 @@ else
         {
             var value = JsonDocument.Parse(payload[section]?.ToJsonString() ?? "null").RootElement;
             var response = await Http.PostAsJsonAsync($"api/documents/{Id}/sections/{section}/check", new { version, value });
-            if (!response.IsSuccessStatusCode || await response.Content.ReadFromJsonAsync<SectionChecked>() is not { } result) return;
+            if (!response.IsSuccessStatusCode)
+            {
+                if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    ShowApiError(ApiErrorClassifier.Classify(response.StatusCode),
+                        dirty ? () => SaveSectionAsync() : CheckSectionAsync);
+                    StateHasChanged();
+                }
+                return;
+            }
+            if (await response.Content.ReadFromJsonAsync<SectionChecked>() is not { } result) return;
             if (seq != checks || at != edits || section != current) return;
             sections = result.Sections;
             context!.Metadata = context.Metadata with { Sections = sections, HiddenPaths = result.HiddenPaths };
@@ -1291,6 +1356,11 @@ else
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            ShowException(e, dirty ? () => SaveSectionAsync() : CheckSectionAsync);
+            StateHasChanged();
         }
     }
 
@@ -1314,40 +1384,47 @@ else
         if (key == current) return;
         if (!await SaveSectionAsync()) return;
         current = key;
-        (message, fieldErrors) = (null, []);
+        (message, fieldErrors, retryAction) = (null, [], null);
     }
 
     private async Task SaveDocumentAsync(bool exit)
     {
         if (!await SaveSectionAsync()) return;
-        busy = true;
+        actionBusy = true;
         try
         {
             var response = await Http.PostAsJsonAsync($"api/documents/{Id}/save", new { version });
             if (response.IsSuccessStatusCode && await response.Content.ReadFromJsonAsync<DocumentSaved>() is { } saved)
             {
-                version = saved.Version;
-                statusTitle = saved.StatusTitle;
-                savedAt = saved.SavedAt;
-                (messageIsError, message) = (false, "Документ сохранён.");
+                session.ApplyDocumentSaved(saved);
+                (messageIsError, message, retryAction) = (false, "Документ сохранён.", null);
                 if (exit) Navigation.NavigateTo("documents");
                 return;
             }
-            var problem = await ReadProblemAsync(response);
-            if (IsConflict(response, problem))
+            if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.NotFound)
             {
-                conflict = true;
+                await ShowHttpFailureAsync(response, "Документ не сохранён", () => SaveDocumentAsync(exit));
                 return;
             }
-            (messageIsError, message) = (true, problem?.Detail ?? problem?.Title ?? $"Документ не сохранён (код ответа {(int)response.StatusCode}).");
+            var problem = await ApiErrorClassifier.ReadProblemAsync(response);
+            if (session.TryMarkConflict(response, problem))
+            {
+                retryAction = null;
+                return;
+            }
+            (messageIsError, message, retryAction) = (true, problem?.Detail ?? problem?.Title ?? $"Документ не сохранён (код ответа {(int)response.StatusCode}).", null);
         }
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
         }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            ShowException(e, () => SaveDocumentAsync(exit));
+        }
         finally
         {
-            busy = false;
+            actionBusy = false;
         }
     }
 
@@ -1360,8 +1437,32 @@ else
 
     private async Task ReloadAsync()
     {
-        dirty = false;
+        session.MarkClean();
         await LoadAsync();
+    }
+
+    private async Task RetryAsync()
+    {
+        if (retryAction is { } action) await action();
+    }
+
+    private void ShowException(Exception exception, Func<Task>? retry = null) =>
+        ShowApiError(ApiErrorClassifier.Classify(exception), retry);
+
+    private async Task ShowHttpFailureAsync(HttpResponseMessage response, string fallback, Func<Task>? retry = null)
+    {
+        if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.NotFound)
+        {
+            ShowApiError(ApiErrorClassifier.Classify(response.StatusCode), retry);
+            return;
+        }
+        (messageIsError, message, fieldErrors, retryAction) = (true, await ApiErrorClassifier.FormatFailureAsync(response, fallback), [], null);
+    }
+
+    private void ShowApiError(ApiError error, Func<Task>? retry)
+    {
+        (messageIsError, message, fieldErrors) = (true, error.Message, []);
+        retryAction = error.CanRetry ? retry : null;
     }
 
     // Введённое в разделе — тексты без разметки и числа, каждое с местом в разделе («№ 1 → Лекции: 4»): после
@@ -1422,31 +1523,6 @@ else
         SectionFills.Empty => $"Не выполнено ни одного обязательного элемента, не хватает: {s.Missing.Count}",
         _ => s.Visible ? "Обязательных элементов нет" : "Раздел не предусмотрен учебным планом"
     };
-
-    private static async Task<DocumentProblem?> ReadProblemAsync(HttpResponseMessage response)
-    {
-        try
-        {
-            return await response.Content.ReadFromJsonAsync<DocumentProblem>();
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    private static async Task<string> ProblemTextAsync(HttpResponseMessage response, string fallback) =>
-        await ReadProblemAsync(response) is { } p ? p.Detail is null ? p.Title ?? fallback : $"{p.Title}. {p.Detail}"
-            : $"{fallback} (код ответа {(int)response.StatusCode}).";
-
-    // Сохранять дальше нельзя: документ изменили в другой сессии или его взял на проверку методист (этап 6, A1).
-    // Введённое остаётся на экране, автосохранение останавливается.
-    private bool IsConflict(HttpResponseMessage response, DocumentProblem? problem)
-    {
-        if (response.StatusCode != HttpStatusCode.Conflict || problem?.Title is not ("Конфликт версий" or TakenByReviewer)) return false;
-        conflictTitle = problem.Title == TakenByReviewer ? $"{TakenByReviewer}." : null;
-        return true;
-    }
 
     public void Dispose() => timer?.Dispose();
 }

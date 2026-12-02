@@ -169,6 +169,10 @@
         {
             e.Redirect();
         }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            message = ApiErrorClassifier.Classify(e).Message;
+        }
     }
 
     private async Task AssignAsync(ApprovalSeatItem seat, DirectoryPerson person)
@@ -180,9 +184,7 @@
             var response = await Http.PostAsJsonAsync($"api/documents/{DocumentId}/approval/seats/{seat.Role}/assign", new { employeeId = person.Id });
             if (!response.IsSuccessStatusCode)
             {
-                var problem = await response.Content.ReadFromJsonAsync<DocumentProblem>();
-                message = problem?.Detail is { } detail ? $"{problem.Title}. {detail}"
-                    : problem?.Title ?? $"Согласующий не назначен (код ответа {(int)response.StatusCode}).";
+                message = await ApiErrorClassifier.FormatFailureAsync(response, "Согласующий не назначен");
                 return;
             }
             Close();
@@ -192,6 +194,10 @@
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            message = ApiErrorClassifier.Classify(e).Message;
         }
     }
 

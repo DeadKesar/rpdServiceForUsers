@@ -105,7 +105,7 @@
             var response = await Http.GetAsync($"api/documents/{DocumentId}/history?skip={skip}&take={Page}");
             if (!response.IsSuccessStatusCode)
             {
-                message = $"История не загружена (код ответа {(int)response.StatusCode}).";
+                message = await ApiErrorClassifier.FormatFailureAsync(response, "История не загружена");
                 return;
             }
             var page = await response.Content.ReadFromJsonAsync<HistoryPage>();
@@ -117,9 +117,9 @@
         {
             e.Redirect();
         }
-        catch (HttpRequestException e) when (ConnectionLoss.Is(e))
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
-            message = ConnectionLoss.Message;
+            message = ApiErrorClassifier.Classify(e).Message;
         }
         finally
         {

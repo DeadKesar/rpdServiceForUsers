@@ -25,7 +25,13 @@
         </div>
         @if (message is not null)
         {
-            <div class="alert alert-danger py-1 small mt-2 mb-0">@message</div>
+            <div class="alert alert-danger py-1 small mt-2 mb-0 d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <span>@message</span>
+                @if (canRetryLoad)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-danger py-0" @onclick="LoadAsync">Повторить</button>
+                }
+            </div>
         }
         @if (items.Count > 0)
         {
@@ -101,43 +107,57 @@
 
     private List<GenerationItem> items = [];
     private GenerationItem? current;
+    private Guid? loadedDocumentId;
     private string? message;
+    private bool canRetryLoad;
     private string? previewUrl;
     private string? previewName;
     private readonly CancellationTokenSource stop = new();
 
     private bool Busy => current is { InProgress: true };
 
-    protected override async Task OnParametersSetAsync() => await LoadAsync();
+    // Перечитываем список формирований только при смене документа и после завершения формирования (этап 8.1, шаг B2),
+    // а не при каждой перерисовке родительского редактора из-за делегата BeforePrint.
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loadedDocumentId == DocumentId) return;
+        loadedDocumentId = DocumentId;
+        await LoadAsync();
+    }
 
     private async Task LoadAsync()
     {
         try
         {
             items = await Http.GetFromJsonAsync<List<GenerationItem>>($"api/documents/{DocumentId}/generations") ?? [];
-            if (message == ConnectionLoss.Message) message = null; // связь вернулась: прежнее сообщение уже неверно
+            if (message is ConnectionLoss.Message or ApiErrorClassifier.ServerErrorMessage) message = null; // связь вернулась: прежнее сообщение уже неверно
+            canRetryLoad = false;
         }
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
         }
-        catch (HttpRequestException e) when (ConnectionLoss.Is(e))
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
             // Сервер перестал отвечать при открытой странице: список остаётся прежним, причина — в сообщении панели.
-            message = ConnectionLoss.Message;
+            var err = ApiErrorClassifier.Classify(e);
+            (message, canRetryLoad) = (err.Message, err.CanRetry);
         }
     }
 
     private async Task PrintAsync(string format)
     {
         message = null;
+        canRetryLoad = false;
         if (BeforePrint is not null && !await BeforePrint()) return;
         try
         {
             var response = await Http.PostAsync($"api/documents/{DocumentId}/print/{format}", null);
             if (response.StatusCode != HttpStatusCode.Accepted || await response.Content.ReadFromJsonAsync<GenerationItem>() is not { } queued)
             {
-                message = $"Документ не поставлен на формирование (код ответа {(int)response.StatusCode}).";
+                message = (int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.NotFound
+                    ? ApiErrorClassifier.Classify(response.StatusCode).Message
+                    : $"Документ не поставлен на формирование (код ответа {(int)response.StatusCode}).";
                 return;
             }
             current = queued;
@@ -156,15 +176,15 @@
         {
             e.Redirect();
         }
-        catch (TaskCanceledException)
+        catch (TaskCanceledException) when (stop.IsCancellationRequested)
         {
             // Ушли со страницы — опрос больше не нужен.
         }
-        catch (HttpRequestException e) when (ConnectionLoss.Is(e))
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
             // Связь пропала при постановке в очередь или в опросе: опрос прекращается (кнопки снова доступны), а формирование
             // на сервере идёт своим ходом — его результат появится в списке, когда связь вернётся.
-            (message, current) = (ConnectionLoss.Message, null);
+            (message, current) = (ApiErrorClassifier.Classify(e).Message, null);
         }
     }
 
@@ -174,13 +194,20 @@
         {
             var response = await Http.GetAsync($"api/documents/{DocumentId}/files/{item.FileId}");
             if (response.IsSuccessStatusCode) return await response.Content.ReadAsByteArrayAsync();
-            message = response.StatusCode == HttpStatusCode.NotFound
-                ? "Файл удалён по сроку хранения — сформируйте документ заново."
-                : $"Файл не получен (код ответа {(int)response.StatusCode}).";
+            message = response.StatusCode switch
+            {
+                HttpStatusCode.NotFound => "Файл удалён по сроку хранения — сформируйте документ заново.",
+                >= HttpStatusCode.InternalServerError => ApiErrorClassifier.ServerErrorMessage,
+                _ => $"Файл не получен (код ответа {(int)response.StatusCode})."
+            };
         }
-        catch (HttpRequestException e) when (ConnectionLoss.Is(e))
+        catch (AccessTokenNotAvailableException e)
         {
-            message = ConnectionLoss.Message;
+            e.Redirect();
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            message = ApiErrorClassifier.Classify(e).Message;
         }
         return null;
     }

@@ -108,9 +108,7 @@ else
         var response = await Http.GetAsync(url);
         if (response.IsSuccessStatusCode) return (await response.Content.ReadFromJsonAsync<List<T>>() ?? [], null);
 
-        var problem = await response.Content.ReadFromJsonAsync<DocumentProblem>();
-        return (null, problem?.Detail is { } detail ? $"{problem.Title}. {detail}"
-            : problem?.Title ?? $"{what} не получен (код ответа {(int)response.StatusCode}).");
+        return (null, await ApiErrorClassifier.FormatFailureAsync(response, $"{what} не получен"));
     }
 
     // Цвета отметок — как в панели «Согласование» на странице документа.

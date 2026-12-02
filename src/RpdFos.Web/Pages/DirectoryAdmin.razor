@@ -425,8 +425,7 @@ else
                 await LoadAsync();
                 return;
             }
-            var problem = await response.Content.ReadFromJsonAsync<Problem>();
-            (messageIsError, message) = (true, problem?.Detail is { } detail ? $"{problem.Title}. {detail}" : problem?.Title ?? $"Ответ сервера: {(int)response.StatusCode}");
+            (messageIsError, message) = (true, await ApiErrorClassifier.FormatFailureAsync(response, "Операция не выполнена"));
         }
         catch (AccessTokenNotAvailableException e)
         {
@@ -456,8 +455,7 @@ else
                 _ = PollAsync(run.Id);
                 return;
             }
-            var problem = await response.Content.ReadFromJsonAsync<Problem>();
-            (messageIsError, message) = (true, problem?.Detail is { } detail ? $"{problem.Title}. {detail}" : problem?.Title ?? "Файл не принят.");
+            (messageIsError, message) = (true, await ApiErrorClassifier.FormatFailureAsync(response, "Файл не принят"));
         }
         catch (AccessTokenNotAvailableException e)
         {
@@ -493,6 +491,11 @@ else
         }
         catch (OperationCanceledException)
         {
+        }
+        catch (HttpRequestException e)
+        {
+            (messageIsError, message) = (true, ApiErrorClassifier.Classify(e).Message);
+            StateHasChanged();
         }
     }
 
@@ -537,5 +540,4 @@ else
     private sealed record ImportRun(
         Guid Id, string FileName, string Status, DateTimeOffset StartedAt, DateTimeOffset? CompletedAt, int Rows, int Added,
         int Updated, int Replaced, List<Issue> Issues);
-    private sealed record Problem(string? Title, string? Detail);
 }

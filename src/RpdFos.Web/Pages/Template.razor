@@ -479,7 +479,7 @@ else
                 problem.Errors is { Count: > 0 } || problem.Detail is null ? title : $"{title}. {problem.Detail}",
             HttpStatusCode.NotFound => "Шаблон не найден — возможно, он удалён в другой вкладке.",
             HttpStatusCode.Forbidden => "Недостаточно прав для этого действия.",
-            >= HttpStatusCode.InternalServerError => "Ошибка сервера. Повторите действие позже.",
+            >= HttpStatusCode.InternalServerError => ApiErrorClassifier.ServerErrorMessage,
             _ => $"Действие не выполнено (код ответа {(int)response.StatusCode})."
         };
         Show(text, true);

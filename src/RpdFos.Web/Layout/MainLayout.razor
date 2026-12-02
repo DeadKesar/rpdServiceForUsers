@@ -15,7 +15,9 @@
         </div>
 
         <article class="content px-4">
-            @Body
+            <AppErrorBoundary @ref="errorBoundary">
+                @Body
+            </AppErrorBoundary>
         </article>
     </main>
 </div>
@@ -28,6 +30,10 @@
 
 @code {
     private DotNetObjectReference<MainLayout>? self;
+    private AppErrorBoundary? errorBoundary;
+
+    // Переход на другой маршрут сбрасывает ошибку прежней страницы.
+    protected override void OnParametersSet() => errorBoundary?.Recover();
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {

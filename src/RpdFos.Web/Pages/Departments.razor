@@ -94,8 +94,7 @@ else
                 (editing, messageIsError, message) = (null, false, $"Кафедра «{saved.Name}» сохранена.");
                 return;
             }
-            var problem = await response.Content.ReadFromJsonAsync<Problem>();
-            (messageIsError, message) = (true, problem?.Detail is { } detail ? $"{problem.Title}. {detail}" : problem?.Title ?? "Не сохранено.");
+            (messageIsError, message) = (true, await ApiErrorClassifier.FormatFailureAsync(response, "Не сохранено"));
         }
         finally
         {
@@ -104,5 +103,4 @@ else
     }
 
     private sealed record Item(Guid Id, string Code, string Name, string ShortName, string? Institute, bool IsEditedManually);
-    private sealed record Problem(string? Title, string? Detail);
 }

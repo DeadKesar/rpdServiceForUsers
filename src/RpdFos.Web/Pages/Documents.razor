@@ -155,10 +155,10 @@ else
                 (messageIsError, message) = (false, $"Черновик «{d.DisciplineName}» удалён.");
             else
             {
-                var problem = await response.Content.ReadFromJsonAsync<DocumentProblem>();
+                var problem = await ApiErrorClassifier.ReadProblemAsync(response);
                 (messageIsError, message) = (true, problem?.Title == "Конфликт версий"
                     ? "Документ изменён в другой сессии — список обновлён, удалите его снова."
-                    : $"Черновик не удалён: {problem?.Detail ?? problem?.Title ?? ((int)response.StatusCode).ToString()}");
+                    : $"Черновик не удалён: {await ApiErrorClassifier.FormatFailureAsync(response, "Удаление не выполнено")}");
             }
             await LoadAsync();
         }

@@ -179,7 +179,7 @@ else
 
             messageIsError = true;
             if (response.StatusCode == HttpStatusCode.UnprocessableEntity &&
-                await response.Content.ReadFromJsonAsync<Problem>() is { Errors: { } errors })
+                await ApiErrorClassifier.ReadProblemAsync<Problem>(response) is { Errors: { } errors })
             {
                 message = "Файлы не приняты:";
                 rejected = errors.SelectMany(e => e.Value).ToList();
@@ -188,7 +188,7 @@ else
                 message = response.StatusCode switch
                 {
                     HttpStatusCode.Forbidden => "Недостаточно прав или учётная запись не связана со справочником сотрудников (403).",
-                    _ => $"Ответ сервера: {(int)response.StatusCode}"
+                    _ => await ApiErrorClassifier.FormatFailureAsync(response, "Файлы не приняты")
                 };
         }
         catch (AccessTokenNotAvailableException e)
@@ -211,16 +211,23 @@ else
     {
         messageIsError = false;
         message = "Файлы приняты, идёт разбор…";
-        while (!polling.IsCancellationRequested)
+        try
         {
-            current = await Http.GetFromJsonAsync<RunDetails>($"api/imports/{id}", polling.Token);
-            StateHasChanged();
-            if (current is null || current.Status != "running") break;
-            await Task.Delay(TimeSpan.FromSeconds(2), polling.Token);
+            while (!polling.IsCancellationRequested)
+            {
+                current = await Http.GetFromJsonAsync<RunDetails>($"api/imports/{id}", polling.Token);
+                StateHasChanged();
+                if (current is null || current.Status != "running") break;
+                await Task.Delay(TimeSpan.FromSeconds(2), polling.Token);
+            }
+            message = current is null ? null : $"Импорт завершён: {StatusTitle(current.Status).ToLowerInvariant()}.";
+            messageIsError = current?.Status == "failed";
+            await LoadRunsAsync();
         }
-        message = current is null ? null : $"Импорт завершён: {StatusTitle(current.Status).ToLowerInvariant()}.";
-        messageIsError = current?.Status == "failed";
-        await LoadRunsAsync();
+        catch (OperationCanceledException) when (polling.IsCancellationRequested)
+        {
+            // Ушли со страницы — опрос больше не нужен.
+        }
     }
 
     private async Task ShowAsync(Guid id)

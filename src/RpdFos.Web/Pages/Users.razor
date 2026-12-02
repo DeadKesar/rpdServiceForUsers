@@ -242,7 +242,12 @@ else
             }
 
             messageIsError = true;
-            var problem = await response.Content.ReadFromJsonAsync<Problem>();
+            if ((int)response.StatusCode >= 500 || response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                message = ApiErrorClassifier.Classify(response.StatusCode).Message;
+                return;
+            }
+            var problem = await ApiErrorClassifier.ReadProblemAsync<Problem>(response);
             message = problem?.Errors is { Count: > 0 } errors
                 ? string.Join(" ", errors.SelectMany(e => e.Value))
                 : problem?.Detail ?? problem?.Title ?? $"Ответ сервера: {(int)response.StatusCode}";
@@ -301,7 +306,12 @@ else
                 await LoadAccountsAsync();
                 return;
             }
-            var problem = await response.Content.ReadFromJsonAsync<Problem>();
+            if ((int)response.StatusCode >= 500 || response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                (messageIsError, message) = (true, ApiErrorClassifier.Classify(response.StatusCode).Message);
+                return;
+            }
+            var problem = await ApiErrorClassifier.ReadProblemAsync<Problem>(response);
             (messageIsError, message) = (true, problem?.Errors is { Count: > 0 } errors
                 ? string.Join(" ", errors.SelectMany(e => e.Value))
                 : problem?.Detail ?? problem?.Title ?? $"Ответ сервера: {(int)response.StatusCode}");
