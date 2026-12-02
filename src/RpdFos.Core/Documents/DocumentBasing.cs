@@ -47,7 +47,10 @@ public static class DocumentBasing
         var run = new Run(targetSchema, baseSchema, baseDefaults, facts, authorId, hidden, resolve);
         var targetRoot = targetSchema;
         if (SchemaInspector.Deref(targetSchema, ref targetRoot, resolve) is { } target)
+        {
             run.Forward(target, targetRoot, "", [], fresh, basePayload, false, 0);
+            run.AdaptIndicatorsAndSemesters(fresh);
+        }
         var baseRoot = baseSchema;
         if (SchemaInspector.Deref(baseSchema, ref baseRoot, resolve) is { } source)
             run.Backward(source, baseRoot, "", [], basePayload, 0);
@@ -141,7 +144,8 @@ public static class DocumentBasing
             JsonElement child, string pointer, IReadOnlyList<string> titles, string name, JsonObject target, JsonNode? value,
             bool isDefault)
         {
-            if (!Has(value)) return;
+            // Пустой список (например, дополнительная литература) может быть обязательным по схеме — переносим как [].
+            if (value is not JsonArray && !Has(value)) return;
             // У основы такого поля нет — переносить нечего (если оно есть в содержимом, значит, оно осталось от старой схемы).
             if (SchemaInspector.SubschemaAt(baseSchema, pointer, resolve) is not { } was) return;
             if (Kind(was) != Kind(child))
@@ -157,7 +161,7 @@ public static class DocumentBasing
                 carried = PlanDisciplines(items, relation.GetString(), titles);
             else if (carried is JsonArray list)
                 NumbersToText(list, SchemaInspector.SubschemaAt(targetSchema, pointer + "/0", resolve));
-            if (Has(carried)) target[name] = carried;
+            if (carried is JsonArray || Has(carried)) target[name] = carried;
         }
 
         // В схеме нового шаблона поле записи списка стало текстом, а в основе там число (№ занятия, этап 7.1): число переходит
@@ -241,7 +245,172 @@ public static class DocumentBasing
 
         // Значение равно умолчанию шаблона основы: автор постоянный пункт не менял.
         private bool Unchanged(string pointer, JsonNode? value) => JsonNode.DeepEquals(At(baseDefaults, pointer), value);
+
+        /// <summary>
+        /// После переноса убирает из документа коды индикаторов, которых нет в его компетенциях, и приводит семестры
+        /// к семестрам дисциплины цели (этап 8.1, B3): при одном семестре цели переписывает номер семестра на него,
+        /// при нескольких — убирает данные чужих семестров (у тем снимает поле семестра, оставляя саму тему для выбора).
+        /// </summary>
+        public void AdaptIndicatorsAndSemesters(JsonObject target)
+        {
+            AdaptTopicIndicators(target);
+            AdaptSemesters(target);
+        }
+
+        private void AdaptTopicIndicators(JsonObject target)
+        {
+            if (target["thematic_plan"] is not JsonArray topics) return;
+            var allowed = (target["competences"] as JsonArray ?? [])
+                .OfType<JsonObject>()
+                .SelectMany(c => c["indicators"] as JsonArray ?? [])
+                .OfType<JsonObject>()
+                .Select(i => Str(i["code"])?.Trim())
+                .Where(c => !string.IsNullOrEmpty(c))
+                .ToHashSet(StringComparer.Ordinal)!;
+
+            var gone = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var topic in topics.OfType<JsonObject>())
+            {
+                if (topic["competence_indicators"] is not JsonArray list) continue;
+                foreach (var node in list.ToList())
+                {
+                    var code = Str(node)?.Trim() ?? "";
+                    if (allowed.Contains(code)) continue;
+                    if (code.Length > 0) gone.Add(code);
+                    list.Remove(node);
+                }
+                if (list.Count == 0) topic.Remove("competence_indicators");
+            }
+            if (gone.Count > 0)
+            {
+                var title = SectionTitle("thematic_plan", "Тематический план");
+                Notes.Add($"{title}: {(gone.Count == 1 ? "индикатор" : "индикаторы")} {string.Join(", ", gone)} " +
+                          $"{(gone.Count == 1 ? "убран" : "убраны")} из тем — {(gone.Count == 1 ? "его" : "их")} нет в компетенциях документа");
+            }
+        }
+
+        private void AdaptSemesters(JsonObject target)
+        {
+            var targetSemesters = facts.Semesters.Select(s => s.Semester).Distinct().Order().ToList();
+            if (targetSemesters.Count == 0) return;
+            int? only = targetSemesters.Count == 1 ? targetSemesters[0] : null;
+            var allowed = targetSemesters.ToHashSet();
+
+            AdaptSelfStudySemesters(target, only, allowed);
+            AdaptItemSemesters(target, only, allowed);
+        }
+
+        private void AdaptSelfStudySemesters(JsonObject target, int? only, HashSet<int> allowed)
+        {
+            if (target["hours_distribution"]?["self_study_kinds"] is not JsonArray kinds) return;
+            if (only is int targetSem)
+            {
+                var changed = new SortedSet<int>();
+                foreach (var kind in kinds.OfType<JsonObject>())
+                {
+                    if (kind["hours"] is not JsonArray hours || hours.Count == 0) continue;
+                    var entries = hours.OfType<JsonObject>().ToList();
+                    if (entries.Count == 0) continue;
+                    foreach (var entry in entries)
+                        if (Int(entry["semester"]) is int s && s != targetSem)
+                            changed.Add(s);
+                    if (!entries.Any(e => Int(e["semester"]) != targetSem) && entries.Count == 1) continue;
+
+                    var hasHours = entries.Any(e => Int(e["hours"]) is not null);
+                    var sum = entries.Sum(e => Int(e["hours"]) ?? 0);
+                    var rewritten = new JsonObject { ["semester"] = targetSem };
+                    if (hasHours) rewritten["hours"] = sum;
+                    kind["hours"] = new JsonArray(rewritten);
+                }
+                if (changed.Count > 0)
+                    Notes.Add($"Распределение часов → Виды самостоятельной работы: часы {SemestersOf(changed)} перенесены на {targetSem} семестр");
+                return;
+            }
+
+            var removed = new SortedSet<int>();
+            foreach (var kind in kinds.OfType<JsonObject>())
+            {
+                if (kind["hours"] is not JsonArray hours) continue;
+                foreach (var node in hours.ToList())
+                {
+                    if (node is JsonObject obj && Int(obj["semester"]) is int s && allowed.Contains(s)) continue;
+                    if (node is JsonObject bad && Int(bad["semester"]) is int foreign) removed.Add(foreign);
+                    hours.Remove(node);
+                }
+                if (hours.Count == 0) kind.Remove("hours");
+            }
+            if (removed.Count > 0)
+                Notes.Add($"Распределение часов → Виды самостоятельной работы: данные {SemestersOf(removed)} не перенесены — у дисциплины нет {(removed.Count == 1 ? "такого семестра" : "таких семестров")}");
+        }
+
+        private void AdaptItemSemesters(JsonObject target, int? only, HashSet<int> allowed)
+        {
+            foreach (var (key, node) in target)
+            {
+                if (node is not JsonArray items || items.Count == 0) continue;
+                var itemSchema = SchemaInspector.SubschemaAt(targetSchema, $"/{key}/0", resolve);
+                var schemaHasSemester = itemSchema is { ValueKind: JsonValueKind.Object } s &&
+                    s.TryGetProperty("properties", out var props) && props.TryGetProperty("semester", out _);
+                if (!schemaHasSemester && !items.OfType<JsonObject>().Any(o => o.ContainsKey("semester"))) continue;
+
+                var title = SectionTitle(key, key);
+                var changed = new SortedSet<int>();
+                if (only is int targetSem)
+                {
+                    foreach (var item in items.OfType<JsonObject>())
+                    {
+                        var sem = Int(item["semester"]);
+                        if (!schemaHasSemester)
+                        {
+                            if (item.Remove("semester") && sem is int old) changed.Add(old);
+                            continue;
+                        }
+                        if (sem is int current && current != targetSem)
+                        {
+                            changed.Add(current);
+                            item["semester"] = targetSem;
+                        }
+                        else if (sem is null)
+                        {
+                            item["semester"] = targetSem;
+                        }
+                    }
+                    if (changed.Count > 0)
+                        Notes.Add(schemaHasSemester
+                            ? $"{title}: {SemestersWord(changed)} {(changed.Count == 1 ? "заменён" : "заменены")} на {targetSem} семестр — у дисциплины один семестр"
+                            : $"{title}: {SemestersWord(changed)} не {(changed.Count == 1 ? "перенесён" : "перенесены")}");
+                    continue;
+                }
+
+                foreach (var item in items.OfType<JsonObject>())
+                {
+                    if (!item.ContainsKey("semester")) continue;
+                    var sem = Int(item["semester"]);
+                    if (schemaHasSemester && sem is int current && allowed.Contains(current)) continue;
+                    if (sem is int foreign) changed.Add(foreign);
+                    item.Remove("semester");
+                }
+                if (changed.Count > 0)
+                {
+                    var where = key == "thematic_plan" ? "у тем" : "у записей";
+                    Notes.Add($"{title}: {SemestersWord(changed)} не {(changed.Count == 1 ? "перенесён" : "перенесены")} — {where} нужно выбрать семестр дисциплины");
+                }
+            }
+        }
+
+        private string SectionTitle(string key, string fallback) =>
+            SchemaInspector.SubschemaAt(targetSchema, $"/{key}", resolve) is { } section
+                ? Text(section, "title") ?? fallback
+                : fallback;
     }
+
+    private static string SemestersOf(SortedSet<int> semesters) =>
+        $"{string.Join(", ", semesters)} {(semesters.Count == 1 ? "семестра" : "семестров")}";
+
+    private static string SemestersWord(SortedSet<int> semesters) =>
+        $"{string.Join(", ", semesters)} {(semesters.Count == 1 ? "семестр" : "семестры")}";
+
+    private static int? Int(JsonNode? node) => node is JsonValue v && v.TryGetValue<int>(out var n) ? n : null;
 
     private static bool Has(JsonNode? value) => value switch
     {

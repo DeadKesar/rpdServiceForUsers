@@ -23,10 +23,39 @@ public static class FosBasing
         var indicators = Strings(payload[FosSnapshot.IndicatorsSection], "code").ToHashSet(StringComparer.Ordinal);
         var competences = Strings(link?["competences"], "code").ToHashSet(StringComparer.Ordinal);
         var sections = Numbers(link?["sections"], "number").ToHashSet();
+        var targetSemesters = Numbers(link?["semesters"], "number").Distinct().Order().ToList();
+        int? onlySemester = targetSemesters.Count == 1 ? targetSemesters[0] : null;
+        var allowedSemesters = targetSemesters.ToHashSet();
 
         if (payload["task_bank"] is JsonArray bank)
             foreach (var group in bank.OfType<JsonObject>())
             {
+                if (targetSemesters.Count > 0 && group["semesters"] is JsonArray groupSemesters && groupSemesters.Count > 0)
+                {
+                    if (onlySemester is int targetSem)
+                    {
+                        var foreign = Numbers(groupSemesters).Where(n => n != targetSem).Distinct().Order().ToList();
+                        if (foreign.Count > 0 || groupSemesters.Count > 1)
+                        {
+                            group["semesters"] = new JsonArray(targetSem);
+                            if (foreign.Count > 0)
+                                notes.Add($"Банк заданий → «{Text(group["group"])}»: {(foreign.Count == 1 ? $"семестр {foreign[0]} заменён" : $"семестры {string.Join(", ", foreign)} заменены")} на {targetSem} — у РПД один семестр");
+                        }
+                    }
+                    else
+                    {
+                        var goneSemesters = new SortedSet<int>();
+                        foreach (var node in groupSemesters.ToList())
+                        {
+                            if (Number(node) is int s && allowedSemesters.Contains(s)) continue;
+                            if (Number(node) is int bad) goneSemesters.Add(bad);
+                            groupSemesters.Remove(node);
+                        }
+                        if (groupSemesters.Count == 0) group.Remove("semesters");
+                        if (goneSemesters.Count > 0)
+                            notes.Add($"Банк заданий → «{Text(group["group"])}»: {(goneSemesters.Count == 1 ? $"семестр {goneSemesters.First()} убран" : $"семестры {string.Join(", ", goneSemesters)} убраны")} — {(goneSemesters.Count == 1 ? "его" : "их")} нет в РПД");
+                    }
+                }
                 if (group["tasks"] is not JsonArray tasks) continue;
                 var gone = new SortedSet<string>(StringComparer.Ordinal);
                 foreach (var task in tasks.OfType<JsonObject>()) Filter(task, "indicator_codes", indicators, gone);
@@ -99,6 +128,9 @@ public static class FosBasing
 
     private static IEnumerable<string> Strings(JsonNode? list, string key) =>
         list is JsonArray a ? a.Select(i => Text(i?[key])).Where(s => s.Length > 0) : [];
+
+    private static IEnumerable<int> Numbers(JsonNode? list) =>
+        list is JsonArray a ? a.Select(Number).OfType<int>() : [];
 
     private static IEnumerable<int> Numbers(JsonNode? list, string key) =>
         list is JsonArray a ? a.Select(i => Number(i?[key])).OfType<int>() : [];

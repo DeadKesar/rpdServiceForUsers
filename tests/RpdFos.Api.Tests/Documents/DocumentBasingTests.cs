@@ -37,6 +37,7 @@ public class DocumentBasingTests
         Assert.Equal(["Модель системы"], Lines(p, "course_work", "topics"));
         Assert.Equal("course_project", Text(p, "course_work", "kind"));
         Assert.Equal(2024, (int)p["literature"]!["main"]![0]!["year"]!);
+        Assert.Empty(p["literature"]!["additional"]!.AsArray());
 
         // План и справочники — заново, а не по основе: название, место в структуре, часы цели.
         Assert.Equal("Новая дисциплина", Text(p, "title_page", "discipline_name"));
@@ -285,6 +286,101 @@ public class DocumentBasingTests
         Assert.DoesNotContain(result.NotTransferred, n => n.Contains("Лабораторные"));
     }
 
+    [Fact]
+    public void Thematic_plan_drops_indicators_absent_from_target_competences_and_names_them()
+    {
+        var basePayload = BasePayload();
+        basePayload["thematic_plan"] = JsonNode.Parse("""
+            [
+              { "section_number": 1, "section_title": "Введение", "semester": 3, "topic_title": "Основы моделирования",
+                "hours": { "lectures": 8 }, "competence_indicators": ["ОПК-1.1", "ОПК-1.2", "ПК-3.1"] },
+              { "section_number": 2, "section_title": "Практика", "semester": 3, "topic_title": "Построение моделей",
+                "hours": { "lectures": 8 }, "competence_indicators": ["ПК-3.1"] }
+            ]
+            """);
+
+        var result = Transfer(basePayload, Facts());
+        var topics = result.Payload["thematic_plan"]!.AsArray();
+
+        Assert.Equal(["ОПК-1.1"], topics[0]!["competence_indicators"]!.AsArray().Select(c => (string)c!));
+        Assert.Null(topics[1]!["competence_indicators"]);
+        Assert.Contains(result.NotTransferred, n => n.StartsWith("Тематический план:") && n.Contains("ОПК-1.2, ПК-3.1") && n.Contains("убраны из тем"));
+    }
+
+    [Fact]
+    public void Single_semester_target_rewrites_semester_in_self_study_thematic_plan_and_classes()
+    {
+        // В основе — семестр 1 (и два семестра у одного из видов СРС); у цели — единственный семестр 3.
+        // Дополнительно проверяем список занятий со свойством semester (если шаблон его задаёт).
+        var schema = JsonNode.Parse(Rpd.SchemaJson)!;
+        schema["$defs"]!["class_item"]!["properties"]!["semester"] = JsonNode.Parse("""{ "type": "integer", "minimum": 1, "maximum": 12 }""");
+        var targetSchema = JsonDocument.Parse(schema.ToJsonString()).RootElement;
+
+        var basePayload = BasePayload();
+        basePayload["hours_distribution"] = JsonNode.Parse("""
+            {
+              "self_study_kinds": [
+                { "kind": "Самостоятельное изучение разделов", "hours": [ { "semester": 1, "hours": 25 }, { "semester": 2, "hours": 15 } ] }
+              ]
+            }
+            """);
+        basePayload["thematic_plan"] = JsonNode.Parse("""
+            [ { "section_number": 1, "section_title": "Введение", "semester": 1, "topic_title": "Основы моделирования", "hours": { "lectures": 16 } } ]
+            """);
+        basePayload["practical_classes"] = JsonNode.Parse("""
+            [ { "number": "1", "title": "Построение модели", "hours": 16, "semester": 1 } ]
+            """);
+
+        var facts = Facts();
+        var result = DocumentBasing.Transfer(Fresh(facts, targetSchema), targetSchema, targetSchema, DefaultsOf(Rpd), basePayload,
+            facts, AuthorId, Hidden(facts, targetSchema), Registry.FindSchema);
+
+        var kindHours = result.Payload["hours_distribution"]!["self_study_kinds"]![0]!["hours"]!.AsArray();
+        var rewritten = Assert.Single(kindHours)!;
+        Assert.Equal((3, 40), ((int)rewritten["semester"]!, (int)rewritten["hours"]!));
+        Assert.Equal(3, (int)result.Payload["thematic_plan"]![0]!["semester"]!);
+        Assert.Equal(3, (int)result.Payload["practical_classes"]![0]!["semester"]!);
+        Assert.Contains(result.NotTransferred, n => n.Contains("Виды самостоятельной работы") && n.Contains("1, 2") && n.Contains("на 3 семестр"));
+        Assert.Contains(result.NotTransferred, n => n.StartsWith("Тематический план:") && n.Contains("1 семестр заменён на 3"));
+        Assert.Contains(result.NotTransferred, n => n.StartsWith("Практические занятия") && n.Contains("1 семестр заменён на 3"));
+    }
+
+    [Fact]
+    public void Multi_semester_target_drops_foreign_semesters_from_self_study_and_clears_topic_semester()
+    {
+        var basePayload = BasePayload();
+        basePayload["hours_distribution"] = JsonNode.Parse("""
+            {
+              "self_study_kinds": [
+                { "kind": "Реферат", "hours": [ { "semester": 1, "hours": 10 }, { "semester": 3, "hours": 20 } ] },
+                { "kind": "Только старый семестр", "hours": [ { "semester": 2, "hours": 15 } ] }
+              ]
+            }
+            """);
+        basePayload["thematic_plan"] = JsonNode.Parse("""
+            [
+              { "section_number": 1, "section_title": "Раздел 1", "semester": 1, "topic_title": "Тема из 1 семестра", "hours": { "lectures": 8 } },
+              { "section_number": 2, "section_title": "Раздел 2", "semester": 3, "topic_title": "Тема из 3 семестра", "hours": { "lectures": 8 } }
+            ]
+            """);
+
+        var facts = MultiSemesterFacts();
+        var result = Transfer(basePayload, facts);
+
+        var kinds = result.Payload["hours_distribution"]!["self_study_kinds"]!.AsArray();
+        var keptEntry = Assert.Single(kinds[0]!["hours"]!.AsArray())!;
+        Assert.Equal((3, 20), ((int)keptEntry["semester"]!, (int)keptEntry["hours"]!));
+        Assert.Null(kinds[1]!["hours"]);
+
+        var topics = result.Payload["thematic_plan"]!.AsArray();
+        Assert.Null(topics[0]!["semester"]);
+        Assert.Equal("Тема из 1 семестра", (string)topics[0]!["topic_title"]!);
+        Assert.Equal(3, (int)topics[1]!["semester"]!);
+
+        Assert.Contains(result.NotTransferred, n => n.Contains("Виды самостоятельной работы") && n.Contains("1, 2"));
+        Assert.Contains(result.NotTransferred, n => n.StartsWith("Тематический план:") && n.Contains("1 семестр не перенесён"));
+    }
+
     // ───── вспомогательное ─────
 
     private static BasingResult Transfer(
@@ -332,6 +428,20 @@ public class DocumentBasingTests
     private static CompetenceCandidate Competence(string code, params string[] indicators) => new(
         Guid.NewGuid(), code, $"Формулировка {code}", code.StartsWith("УК") ? CompetenceCategories.Universal : CompetenceCategories.GeneralProfessional,
         indicators.Select(i => new IndicatorCandidate(Guid.NewGuid(), i, $"Текст нового справочника {i}", null)).ToList());
+
+    private static DisciplineFacts MultiSemesterFacts() => new(
+        new Discipline
+        {
+            Id = Guid.NewGuid(), Name = "Двухсеместровая дисциплина", Code = "Б1.О.06", TotalHours = 144, TotalCredits = 4,
+            Semesters =
+            [
+                new DisciplineSemesterDetails { Semester = 3, Lectures = 16, Practice = 16, LabHours = 16, SelfStudy = 20, Credits = 2, ControlTypes = ["credit"] },
+                new DisciplineSemesterDetails { Semester = 4, Lectures = 16, Practice = 16, LabHours = 16, SelfStudy = 20, Credits = 2, ControlTypes = ["exam"] }
+            ]
+        },
+        new CurriculumPlan { Year = 2024 },
+        new StudyDirection { Code = "09.04.04", Name = "Программная инженерия", EducationLevel = EducationLevels.Master },
+        new StudyProfile { Name = "Профиль" }, null, [Competence("ОПК-1", "ОПК-1.1")], []);
 
     /// <summary>Содержимое основы: ввод автора, поля из прежнего плана, два составителя и протокол кафедры.</summary>
     private static JsonObject BasePayload() => JsonNode.Parse($$"""

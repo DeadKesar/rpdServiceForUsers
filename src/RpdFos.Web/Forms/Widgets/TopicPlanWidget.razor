@@ -74,9 +74,10 @@
                 @if (BySemester && DocumentSemesters.Count > 1)
                 {
                     var current = Number(topic["semester"]);
+                    var semesterMissing = ReadOnly ? null : Context.MissingAt($"{Path}/{index}/semester");
                     <div class="col-md-2">
                         <label class="form-label small">Семестр</label>
-                        <select class="form-select form-select-sm" disabled="@ReadOnly" value="@(current > 0 ? current.ToString() : "")"
+                        <select class="form-select form-select-sm @(semesterMissing is null ? "" : "field-missing-box")" disabled="@ReadOnly" value="@(current > 0 ? current.ToString() : "")"
                                 @onchange="e => SetSemester(topic, index, e.Value as string)">
                             <option value="">—</option>
                             @foreach (var semester in DocumentSemesters)
@@ -85,6 +86,10 @@
                                 <option value="@n">@n</option>
                             }
                         </select>
+                        @if (semesterMissing is not null)
+                        {
+                            <div class="field-missing-text">@semesterMissing</div>
+                        }
                     </div>
                 }
                 @if (HasWeek)

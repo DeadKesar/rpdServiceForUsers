@@ -127,4 +127,32 @@ public class FosBasingTests
         Assert.Equal(new[] { "Основы", "Своё название" },
             fos["passport"]!["sections"]!.AsArray().Select(r => (string?)r!["section_title"]));
     }
+
+    [Fact]
+    public void Task_bank_semesters_are_rewritten_for_single_semester_rpd_and_filtered_for_multi_semester_rpd()
+    {
+        var singleRpd = Fos("""
+            { "task_bank": [ { "group": "Вопросы к зачёту", "semesters": [1, 2], "tasks": [] } ] }
+            """);
+        singleRpd["linked_rpd"]!["semesters"] = JsonNode.Parse("""[ { "number": 3, "control_types": ["credit"] } ]""");
+
+        var singleNotes = FosBasing.Adapt(singleRpd);
+        Assert.Equal([3], singleRpd["task_bank"]![0]!["semesters"]!.AsArray().Select(s => (int)s!));
+        Assert.Contains("Банк заданий → «Вопросы к зачёту»: семестры 1, 2 заменены на 3 — у РПД один семестр", singleNotes);
+
+        var multiRpd = Fos("""
+            { "task_bank": [
+                { "group": "Зачёт", "semesters": [1, 3], "tasks": [] },
+                { "group": "Экзамен", "semesters": [1, 2], "tasks": [] } ] }
+            """);
+        multiRpd["linked_rpd"]!["semesters"] = JsonNode.Parse("""
+            [ { "number": 3, "control_types": ["credit"] }, { "number": 4, "control_types": ["exam"] } ]
+            """);
+
+        var multiNotes = FosBasing.Adapt(multiRpd);
+        Assert.Equal([3], multiRpd["task_bank"]![0]!["semesters"]!.AsArray().Select(s => (int)s!));
+        Assert.Null(multiRpd["task_bank"]![1]!["semesters"]);
+        Assert.Contains("Банк заданий → «Зачёт»: семестр 1 убран — его нет в РПД", multiNotes);
+        Assert.Contains("Банк заданий → «Экзамен»: семестры 1, 2 убраны — их нет в РПД", multiNotes);
+    }
 }

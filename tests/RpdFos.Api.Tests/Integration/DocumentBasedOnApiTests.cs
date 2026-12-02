@@ -356,6 +356,52 @@ public class DocumentBasedOnApiTests(DatabaseFixture fixture) : AssignmentTestBa
         });
     }
 
+    [Fact]
+    public async Task Creating_based_on_a_different_semester_submits_without_transfer_errors_and_handles_two_semesters()
+    {
+        var (author, _) = await AccountAsync(App, AppRoles.Teacher);
+        var source = await DocumentData.CreateAsync(App, author, (await DocumentData.PublishedTemplateAsync(App)).Id, "Б1.О.10");
+        var version = await DocumentData.FillForSubmissionAsync(author, source);
+
+        var sourceDetails = await DetailsAsync(author, source.Document.Id);
+        var chosen = JsonNode.Parse(sourceDetails.Payload.GetProperty("competences").GetRawText())!.AsArray();
+        Assert.True(chosen.Count > 1, "нужны хотя бы две компетенции в матрице дисциплины");
+        var keptCode = (string)chosen[0]!["code"]!;
+        var keptIndicator = (string)chosen[0]!["indicators"]![0]!["code"]!;
+        var droppedIndicator = (string)chosen[1]!["indicators"]![0]!["code"]!;
+        var sourceSemester = sourceDetails.Payload.GetProperty("hours_distribution").GetProperty("semesters")[0].GetProperty("semester").GetInt32();
+        Assert.Equal(1, sourceSemester);
+
+        // В темах основы — индикатор, который останется у цели, и индикатор второй компетенции, которой у цели нет.
+        var topics = JsonNode.Parse(sourceDetails.Payload.GetProperty("thematic_plan").GetRawText())!.AsArray();
+        topics[0]!["competence_indicators"] = new JsonArray(keptIndicator, droppedIndicator);
+        await DocumentData.PatchAsync(author, source.Document.Id, "thematic_plan", version, topics);
+
+        // 1. Цель с одним семестром (3 вместо 1) и урезанной матрицей: перенос сам переписывает семестры и чистит чужой индикатор.
+        var (templateOne, targetOne) = await OtherPlanAsync("Б1.О.10", keep: [keptCode], semesters: [3]);
+        var createdOne = await CreatedAsync(author, templateOne.Id, targetOne.Id, source.Document.Id);
+        var payloadOne = JsonNode.Parse(createdOne.Payload.GetRawText())!;
+
+        Assert.Equal([keptIndicator], payloadOne["thematic_plan"]![0]!["competence_indicators"]!.AsArray().Select(n => (string)n!));
+        Assert.Equal(3, (int)payloadOne["thematic_plan"]![0]!["semester"]!);
+        Assert.Equal(3, (int)payloadOne["hours_distribution"]!["self_study_kinds"]![0]!["hours"]![0]!["semester"]!);
+        Assert.Contains(createdOne.BasedOn!.NotTransferred, n => n.StartsWith("Тематический план:") && n.Contains(droppedIndicator));
+        Assert.Contains(createdOne.BasedOn.NotTransferred, n => n.Contains("Виды самостоятельной работы") && n.Contains("на 3 семестр"));
+
+        // Отправка нового документа проходит без ошибок валидации, внесённых переносом.
+        await ExpectAsync(author.PostAsJsonAsync(Url(createdOne, "submit"), new DocumentVersionRequest(createdOne.Document.Version)), S.UnderReview);
+
+        // 2. Цель с двумя семестрами (3 и 4): данные 1 семестра не переносятся, у тем снято поле семестра.
+        var (templateTwo, targetTwo) = await OtherPlanAsync("Б1.О.10", keep: [keptCode], semesters: [3, 4]);
+        var createdTwo = await CreatedAsync(author, templateTwo.Id, targetTwo.Id, source.Document.Id);
+        var payloadTwo = JsonNode.Parse(createdTwo.Payload.GetRawText())!;
+
+        Assert.Null(payloadTwo["hours_distribution"]!["self_study_kinds"]![0]!["hours"]);
+        Assert.Null(payloadTwo["thematic_plan"]![0]!["semester"]);
+        Assert.Contains(createdTwo.BasedOn!.NotTransferred, n => n.Contains("Виды самостоятельной работы") && n.Contains("1 семестра"));
+        Assert.Contains(createdTwo.BasedOn.NotTransferred, n => n.StartsWith("Тематический план:") && n.Contains("1 семестр не перенесён"));
+    }
+
     // ───── вспомогательное ─────
 
     /// <summary>Место содержимого (JSON-путь по именам) в двух документах одинаково.</summary>
@@ -444,7 +490,8 @@ public class DocumentBasedOnApiTests(DatabaseFixture fixture) : AssignmentTestBa
     /// часами и названием «Дисциплина другого плана», матрицей из компетенций исходной дисциплины (все или названные) и
     /// опубликованным шаблоном РПД. Кафедра — та же: подписанты документов находятся по ней.
     /// </summary>
-    private async Task<(DocumentTemplate Template, Discipline Discipline)> OtherPlanAsync(string code, string[]? keep = null)
+    private async Task<(DocumentTemplate Template, Discipline Discipline)> OtherPlanAsync(
+        string code, string[]? keep = null, int[]? semesters = null)
     {
         var planId = await App.RealPlanIdAsync();
         DocumentTemplate? template = null;
@@ -460,20 +507,26 @@ public class DocumentBasedOnApiTests(DatabaseFixture fixture) : AssignmentTestBa
             };
             var profile = new StudyProfile { DirectionId = direction.Id, Name = "Тестовый профиль" };
             var plan = new CurriculumPlan { DirectionId = direction.Id, ProfileId = profile.Id, Year = 2026, CreatedAt = DateTimeOffset.UtcNow };
+            var first = source.Semesters[0];
+            var details = semesters is null
+                ? source.Semesters.Select(s => new DisciplineSemesterDetails
+                {
+                    Semester = s.Semester, ContactHours = s.ContactHours, Lectures = s.Lectures, Practice = s.Practice,
+                    LabHours = s.LabHours, SelfStudy = s.SelfStudy, Control = s.Control, Credits = s.Credits,
+                    ControlTypes = [.. s.ControlTypes]
+                }).ToList()
+                : semesters.Select(n => new DisciplineSemesterDetails
+                {
+                    Semester = n, ContactHours = first.ContactHours, Lectures = first.Lectures, Practice = first.Practice,
+                    LabHours = first.LabHours, SelfStudy = first.SelfStudy, Control = first.Control, Credits = first.Credits,
+                    ControlTypes = [.. first.ControlTypes]
+                }).ToList();
             discipline = new Discipline
             {
                 CurriculumPlanId = plan.Id, DepartmentId = source.DepartmentId, Code = source.Code, Name = "Дисциплина другого плана",
                 Block = source.Block, PartType = source.PartType, EntryKind = source.EntryKind, TotalHours = source.TotalHours,
                 TotalCredits = source.TotalCredits,
-                Semesters =
-                [
-                    .. source.Semesters.Select(s => new DisciplineSemesterDetails
-                    {
-                        Semester = s.Semester, ContactHours = s.ContactHours, Lectures = s.Lectures, Practice = s.Practice,
-                        LabHours = s.LabHours, SelfStudy = s.SelfStudy, Control = s.Control, Credits = s.Credits,
-                        ControlTypes = [.. s.ControlTypes]
-                    })
-                ]
+                Semesters = details
             };
             db.AddRange(direction, profile, plan, discipline);
             var matrix = await (
