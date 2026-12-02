@@ -18,8 +18,8 @@ namespace RpdFos.Api.Tests.Integration;
 /// Восстановление пароля и приглашение (этап 8, A6): страницы «Забыли пароль?» и «Новый пароль» проходятся как в жизни —
 /// запросом формы с защитным токеном, ссылка берётся из письма, которое поймал <see cref="FakeMailSender"/>.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
-public partial class PasswordLinksTests(DatabaseFixture app)
+[Collection(AccountMailCollection.Name)]
+public partial class PasswordLinksTests(AccountMailDatabaseFixture app)
 {
     private const string Password = "Test-Passw0rd";
     private const string NewPassword = "Brand-New-Passw0rd!";

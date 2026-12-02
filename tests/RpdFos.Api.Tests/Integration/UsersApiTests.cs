@@ -123,8 +123,16 @@ public class UsersApiTests(DatabaseFixture app)
         foreach (var wrong in new[] { new RolesRequest([]), new RolesRequest(null), new RolesRequest([AppRoles.Teacher, "dean"]) })
             Assert.Equal(HttpStatusCode.UnprocessableEntity,
                 (await admin.PutAsJsonAsync($"/api/admin/users/{created.Id}/roles", wrong)).StatusCode);
-        Assert.Equal(HttpStatusCode.UnprocessableEntity,
-            (await CreateAsync(new CreateUserRequest(NewEmail(), "Зимин Захар Захарович", Password, []))).StatusCode);
+        var noRoleEmail = NewEmail();
+        foreach (var roles in new string[]?[] { null, [], [null!], [" "] })
+        {
+            var noRole = await CreateAsync(new CreateUserRequest(noRoleEmail, "Зимин Захар Захарович", Password, roles));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, noRole.StatusCode);
+            Assert.Equal("Выберите роль",
+                (await noRole.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Mvc.ProblemDetails>())!.Title);
+        }
+        Assert.DoesNotContain((await admin.GetFromJsonAsync<List<AccountItem>>("/api/admin/users"))!,
+            account => account.Email == noRoleEmail);
         Assert.Equal([AppRoles.Methodist, AppRoles.Approver], await RolesAsync());
         Assert.Equal(HttpStatusCode.NotFound,
             (await admin.PutAsJsonAsync($"/api/admin/users/{Guid.NewGuid()}/roles", new RolesRequest([AppRoles.Teacher]))).StatusCode);

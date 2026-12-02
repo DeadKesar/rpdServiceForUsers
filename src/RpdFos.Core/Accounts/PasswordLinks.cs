@@ -10,6 +10,7 @@ namespace RpdFos.Core.Accounts;
 public enum LetterResult
 {
     Sent,
+    MailDisabled,
 
     /// <summary>Учётная запись отключена администратором: ей писем о пароле нет.</summary>
     AccountDisabled,
@@ -52,6 +53,7 @@ public sealed class PasswordLinks(
     /// </summary>
     public async Task RequestResetAsync(string email, CancellationToken ct = default)
     {
+        if (!mailSettings.Value.Enabled) return;
         var user = await users.FindByEmailAsync(email.Trim());
         if (user is null || user.IsDisabled) return;
         var result = await SendAsync(user, invitation: false, ct);
@@ -65,6 +67,7 @@ public sealed class PasswordLinks(
 
     private async Task<LetterResult> SendAsync(AppUser user, bool invitation, CancellationToken ct)
     {
+        if (!mailSettings.Value.Enabled) return LetterResult.MailDisabled;
         var publicUrl = mailSettings.Value.PublicUrl.TrimEnd('/');
         if (publicUrl.Length == 0) return LetterResult.NoPublicUrl;
 

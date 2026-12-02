@@ -1,10 +1,12 @@
 using Carter;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using RpdFos.Core.Accounts;
 using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
 using RpdFos.Core.Directory;
+using RpdFos.Core.Mail;
 using RpdFos.Core.Notifications;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
@@ -37,7 +39,8 @@ public class ProfileModule : ICarterModule
     /// Нет записи справочника — только имя и роли из токена. Нет и учётной записи в базе (так бывает лишь в тестах) —
     /// роли из токена.
     /// </summary>
-    private static async Task<IResult> Get(HttpContext http, AppDbContext db, EmailChanges emailChanges, CancellationToken ct)
+    private static async Task<IResult> Get(
+        HttpContext http, AppDbContext db, EmailChanges emailChanges, IOptions<MailSettings> mail, CancellationToken ct)
     {
         var subject = http.User.FindFirst(DirectoryAccounts.SubjectClaim)?.Value;
         var record = string.IsNullOrEmpty(subject)
@@ -72,7 +75,8 @@ public class ProfileModule : ICarterModule
             record is not null,
             accountId is Guid me && await emailChanges.PendingAsync(me, ct) is { } pending
                 ? new EmailChangeItem(pending.NewEmail, pending.OldConfirmedAt is not null, pending.NewConfirmedAt is not null, pending.ExpiresAt)
-                : null));
+                : null,
+            mail.Value.Enabled));
     }
 
     /// <summary>Таблица настроек: все события перечня с действующей настройкой — сохранённой или умолчанием.</summary>
@@ -131,7 +135,7 @@ public class ProfileModule : ICarterModule
     /// <summary>
     /// «Изменить email» (этап 8, A8; решение 7): письма на прежний и на новый адрес, у каждого своя ссылка; адрес меняется,
     /// когда подтверждены обе. 204 — письма отправлены (прежний запрос заменён); 422 — адрес не разбирается, совпал с
-    /// текущим или сервер не принял письмо; 409 — адрес занят, запись отключена или не задан адрес системы для ссылок;
+    /// текущим или сервер не принял письмо; 409 — адрес занят, запись отключена, почта выключена или не задан адрес системы для ссылок;
     /// 503 — почтовый сервер недоступен; 404 — нет учётной записи.
     /// </summary>
     private static async Task<IResult> ChangeEmail(
@@ -145,6 +149,8 @@ public class ProfileModule : ICarterModule
         return await emailChanges.RequestAsync(user, email, ct) switch
         {
             EmailChangeStart.Requested => Results.NoContent(),
+            EmailChangeStart.MailDisabled => Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                title: "Email не изменён", detail: "Почта выключена. Обратитесь к администратору."),
             EmailChangeStart.InvalidEmail => Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity,
                 title: "Email не изменён", detail: "Укажите адрес электронной почты в виде name@example.ru."),
             EmailChangeStart.SameAsCurrent => Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity,
@@ -179,7 +185,7 @@ public class ProfileModule : ICarterModule
 /// </summary>
 public record ProfileItem(
     string FullName, string? Email, string? Position, string? Unit, IReadOnlyList<ProfileRole> Roles, bool HasDirectoryRecord,
-    EmailChangeItem? EmailChange = null);
+    EmailChangeItem? EmailChange = null, bool MailEnabled = false);
 
 /// <summary>Незавершённая смена email: новый адрес и какие из двух ссылок уже подтверждены.</summary>
 public record EmailChangeItem(string NewEmail, bool OldConfirmed, bool NewConfirmed, DateTimeOffset ExpiresAt);

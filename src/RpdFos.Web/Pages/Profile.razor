@@ -41,31 +41,36 @@ else
     </dl>
 
     <h2 class="h5 mt-4">Изменить email</h2>
-    @* Этап 8, A8 (FR-USR-01, решение 7): сам пользователь меняет только email и пароль; остальное — в справочнике у методиста
-       и администратора. Адрес меняется, когда подтверждены оба письма — на прежний и на новый адрес; до того вход по прежнему. *@
-    <p class="text-muted small" style="max-width: 560px">
-        Письма со ссылками уйдут на прежний и на новый адрес. Адрес изменится, когда подтверждены оба; до тех пор вход — по прежнему.
-        ФИО, должность и подразделение правит методист или администратор.
-    </p>
-    @if (profile.EmailChange is { } pending)
+    @if (!profile.MailEnabled)
     {
-        <div class="alert alert-info py-2" role="status" style="max-width: 560px">
-            Запрошена смена адреса на <strong>@pending.NewEmail</strong>.
-            Прежний адрес: @(pending.OldConfirmed ? "подтверждён" : "ждём подтверждения").
-            Новый адрес: @(pending.NewConfirmed ? "подтверждён" : "ждём подтверждения").
-            Ссылки действуют до @pending.ExpiresAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm"). Новый запрос заменит этот.
-        </div>
+        <p class="text-muted small">Почта выключена. Для изменения email обратитесь к администратору.</p>
     }
-    <EditForm Model="emailForm" OnValidSubmit="ChangeEmailAsync" style="max-width: 420px">
-        <div class="mb-2">
-            <label class="form-label" for="new-email">Новый email</label>
-            <InputText id="new-email" class="form-control" type="email" autocomplete="email" @bind-Value="emailForm.NewEmail" />
-        </div>
-        <button type="submit" class="btn btn-primary" disabled="@changingEmail">Отправить письма</button>
-    </EditForm>
-    @if (emailMessage is not null)
+    else
     {
-        <div class="alert @(emailMessageIsError ? "alert-danger" : "alert-success") py-2 mt-3" role="status" style="max-width: 560px">@emailMessage</div>
+        <p class="text-muted small" style="max-width: 560px">
+            Письма со ссылками уйдут на прежний и на новый адрес. Адрес изменится, когда подтверждены оба; до тех пор вход — по прежнему.
+            ФИО, должность и подразделение правит методист или администратор.
+        </p>
+        @if (profile.EmailChange is { } pending)
+        {
+            <div class="alert alert-info py-2" role="status" style="max-width: 560px">
+                Запрошена смена адреса на <strong>@pending.NewEmail</strong>.
+                Прежний адрес: @(pending.OldConfirmed ? "подтверждён" : "ждём подтверждения").
+                Новый адрес: @(pending.NewConfirmed ? "подтверждён" : "ждём подтверждения").
+                Ссылки действуют до @pending.ExpiresAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm"). Новый запрос заменит этот.
+            </div>
+        }
+        <EditForm Model="emailForm" OnValidSubmit="ChangeEmailAsync" style="max-width: 420px">
+            <div class="mb-2">
+                <label class="form-label" for="new-email">Новый email</label>
+                <InputText id="new-email" class="form-control" type="email" autocomplete="email" @bind-Value="emailForm.NewEmail" />
+            </div>
+            <button type="submit" class="btn btn-primary" disabled="@changingEmail">Отправить письма</button>
+        </EditForm>
+        @if (emailMessage is not null)
+        {
+            <div class="alert @(emailMessageIsError ? "alert-danger" : "alert-success") py-2 mt-3" role="status" style="max-width: 560px">@emailMessage</div>
+        }
     }
 
     <h2 class="h5 mt-4">Сменить пароль</h2>

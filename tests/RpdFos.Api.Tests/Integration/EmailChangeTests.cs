@@ -18,8 +18,8 @@ namespace RpdFos.Api.Tests.Integration;
 /// Смена email с подтверждением (этап 8, A8): запрос — через API профиля от имени учётной записи, подтверждение — страницей
 /// «Смена email» как в жизни (форма с защитным токеном), ссылки берутся из писем, которые поймал <see cref="FakeMailSender"/>.
 /// </summary>
-[Collection(DatabaseCollection.Name)]
-public partial class EmailChangeTests(DatabaseFixture app)
+[Collection(AccountMailCollection.Name)]
+public partial class EmailChangeTests(AccountMailDatabaseFixture app)
 {
     private const string Password = "Test-Passw0rd";
 

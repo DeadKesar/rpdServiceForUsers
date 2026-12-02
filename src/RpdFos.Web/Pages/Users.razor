@@ -16,6 +16,10 @@
 }
 else
 {
+    @if (!mailEnabled)
+    {
+        <p id="invitation-help" class="text-muted small">Почта выключена — задайте временный пароль.</p>
+    }
     @* Узкий экран: таблица прокручивается в обёртке, а не рвёт слова по буквам (общее правило — app.css). *@
     <div class="table-responsive">
     <table class="table table-sm align-middle">
@@ -71,7 +75,9 @@ else
                             @if (a.IsActive)
                             {
                                 @* Письмо «Задайте пароль»: ссылка одноразовая, действует трое суток (этап 8, A6). *@
-                                <button class="btn btn-link btn-sm p-0 me-2" type="button" @onclick="() => InviteAsync(a)">Отправить приглашение</button>
+                                <button class="btn btn-link btn-sm p-0 me-2" type="button" disabled="@(!mailEnabled)"
+                                        aria-describedby="@(mailEnabled ? null : "invitation-help")"
+                                        @onclick="() => InviteAsync(a)">Отправить приглашение</button>
                             }
                             <button class="btn btn-link btn-sm p-0" type="button" @onclick="() => SetEnabledAsync(a, !a.IsActive)">
                                 @(a.IsActive ? "Отключить" : "Вернуть")
@@ -178,9 +184,25 @@ else
     private DirectoryRecord? selected;
     private string surname = "";
     private string? message;
-    private bool messageIsError;
+    private bool messageIsError, mailEnabled;
 
-    protected override async Task OnInitializedAsync() => await LoadAccountsAsync();
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            mailEnabled = await Http.GetFromJsonAsync<bool>("api/admin/users/mail-enabled");
+            await LoadAccountsAsync();
+        }
+        catch (AccessTokenNotAvailableException e)
+        {
+            e.Redirect();
+        }
+        catch (HttpRequestException e)
+        {
+            (messageIsError, message) = (true, e.StatusCode is { } status
+                ? ApiErrorClassifier.Classify(status).Message : ConnectionLoss.Message);
+        }
+    }
 
     private async Task LoadAccountsAsync()
     {
@@ -217,7 +239,7 @@ else
     {
         if (model.Roles.Count == 0)
         {
-            (messageIsError, message) = (true, "Отметьте хотя бы одну роль.");
+            (messageIsError, message) = (true, "Выберите роль.");
             return;
         }
         try
@@ -233,7 +255,9 @@ else
                     ? $"Пользователь {model.Email} создан."
                     : $"Пользователь {model.Email} создан и связан с записью «{selected.ShortName}».";
                 if (string.IsNullOrEmpty(model.Password))
-                    message += " Пароль не задан: отправьте приглашение кнопкой в строке пользователя.";
+                    message += mailEnabled
+                        ? " Пароль не задан: отправьте приглашение кнопкой в строке пользователя."
+                        : " Пароль не задан: задайте временный пароль кнопкой «Новый пароль».";
                 model = new();
                 selected = null;
                 surname = "";
@@ -338,10 +362,10 @@ else
         [Required(ErrorMessage = "Введите ФИО")]
         public string FullName { get; set; } = "";
 
-        // Без пароля учётная запись создаётся «пустой»: человек задаёт пароль по приглашению (этап 8, A6). Требования к паролю проверяет сервер.
+        // Пустой пароль можно задать после создания записи. Требования к паролю проверяет сервер.
         public string Password { get; set; } = "";
 
-        public HashSet<string> Roles { get; } = ["teacher"];
+        public HashSet<string> Roles { get; } = [];
     }
 
     private sealed record DirectoryRecord(

@@ -8,7 +8,7 @@ namespace RpdFos.Web.Models;
 /// </summary>
 public sealed record ProfileItem(
     string FullName, string? Email, string? Position, string? Unit, List<ProfileRole> Roles, bool HasDirectoryRecord,
-    EmailChangeItem? EmailChange = null);
+    EmailChangeItem? EmailChange = null, bool MailEnabled = false);
 
 /// <summary>Незавершённая смена email: новый адрес и какие из двух ссылок (с прежнего и с нового адреса) подтверждены.</summary>
 public sealed record EmailChangeItem(string NewEmail, bool OldConfirmed, bool NewConfirmed, DateTimeOffset ExpiresAt);

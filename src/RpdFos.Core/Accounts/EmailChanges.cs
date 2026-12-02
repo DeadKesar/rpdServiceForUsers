@@ -14,6 +14,7 @@ namespace RpdFos.Core.Accounts;
 /// <summary>Чем кончился запрос на смену email.</summary>
 public enum EmailChangeStart
 {
+    MailDisabled,
     /// <summary>Оба письма отправлены, прежний запрос (если был) заменён.</summary>
     Requested,
 
@@ -89,6 +90,7 @@ public sealed class EmailChanges(
 
     public async Task<EmailChangeStart> RequestAsync(AppUser user, string? newEmail, CancellationToken ct = default)
     {
+        if (!mailSettings.Value.Enabled) return EmailChangeStart.MailDisabled;
         if (user.IsDisabled) return EmailChangeStart.AccountDisabled;
         var email = newEmail?.Trim() ?? "";
         if (!IsEmail(email)) return EmailChangeStart.InvalidEmail;

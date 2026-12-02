@@ -39,6 +39,9 @@ var mailEnabled = builder.Configuration.GetValue("Mail:Enabled", true);
 builder.Services.Configure<RemindersSettings>(builder.Configuration.GetSection("Reminders"));
 // Сроки ссылок из служебных писем: сутки у восстановления пароля, трое суток у приглашения (этап 8, A6).
 builder.Services.Configure<AccountSettings>(builder.Configuration.GetSection("Accounts"));
+var accessTokenMinutes = builder.Configuration.GetValue("Auth:AccessTokenMinutes", 60);
+if (accessTokenMinutes <= 0)
+    throw new InvalidOperationException("Auth:AccessTokenMinutes — срок токена доступа в минутах, больше нуля.");
 
 // Учётные записи: ASP.NET Core Identity. Пароли хранятся только здесь, в виде хеша.
 builder.Services.AddIdentity<AppUser, IdentityRole<Guid>>(o =>
@@ -69,7 +72,8 @@ builder.Services.AddOpenIddict()
             OpenIddictConstants.Scopes.Roles);
 
         o.AllowAuthorizationCodeFlow()
-         .AllowRefreshTokenFlow();
+         .AllowRefreshTokenFlow()
+         .SetAccessTokenLifetime(TimeSpan.FromMinutes(accessTokenMinutes));
 
         // Ключи разработки — только в Development и Testing; на стенде — сертификаты из файлов, без них хост не стартует (этап 8, B4).
         if (HostingSetup.UsesDevelopmentKeys(builder.Environment))

@@ -30,6 +30,7 @@ public class DatabaseFixture : WebApplicationFactory<Program>, IAsyncLifetime
     /// в процессе тестов сервер задач — только в одном хосте; хостам без задач он не нужен.
     /// </summary>
     protected virtual bool JobsEnabled => true;
+    protected virtual bool MailEnabled => false;
 
     private readonly PostgreSqlContainer _db = new PostgreSqlBuilder("postgres:17-alpine").Build();
 
@@ -50,7 +51,7 @@ public class DatabaseFixture : WebApplicationFactory<Program>, IAsyncLifetime
         builder.UseSetting("Generation:NumberingTimeoutSeconds", "1");
         // Почта: письма отправляют сами тесты — вызовом задачи, а не расписанием раз в минуту: иначе фоновый запуск
         // перехватывал бы письма и проверки «ушло один раз» зависели бы от времени. Адрес для ссылок — свой, не из appsettings.
-        builder.UseSetting("Mail:Enabled", "false");
+        builder.UseSetting("Mail:Enabled", MailEnabled ? "true" : "false");
         builder.UseSetting("Mail:PublicUrl", "https://rpdfos.test");
         // Напоминания о сроке доработки — тоже вызовом задачи: тесты сдвигают дату возврата в прошлое, и ночной запуск
         // по расписанию (полночь UTC) создал бы напоминания посреди проверки.
@@ -165,4 +166,17 @@ public sealed class ImportCollection : ICollectionFixture<ImportDatabaseFixture>
 public sealed class ImportDatabaseFixture : DatabaseFixture
 {
     protected override bool JobsEnabled => false;
+}
+
+[CollectionDefinition(Name)]
+public sealed class AccountMailCollection : ICollectionFixture<AccountMailDatabaseFixture>
+{
+    public const string Name = "account-mail";
+}
+
+/// <summary>Служебные письма отправляются через API напрямую, поэтому сервер задач здесь не запускается.</summary>
+public sealed class AccountMailDatabaseFixture : DatabaseFixture
+{
+    protected override bool JobsEnabled => false;
+    protected override bool MailEnabled => true;
 }

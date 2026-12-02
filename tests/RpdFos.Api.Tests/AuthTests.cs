@@ -1,6 +1,9 @@
 using System.Net;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using OpenIddict.Server;
 using Xunit;
 
 namespace RpdFos.Api.Tests;
@@ -28,5 +31,21 @@ public class AuthTests(WebApplicationFactory<Program> factory)
         var response = await CreateClient("https://localhost").GetAsync("/.well-known/openid-configuration");
 
         response.EnsureSuccessStatusCode();
+    }
+
+    [Theory]
+    [InlineData(null, 60)]
+    [InlineData("15", 15)]
+    public void Access_token_lifetime_uses_configuration(string? configuredMinutes, int expectedMinutes)
+    {
+        using var app = factory.WithWebHostBuilder(b =>
+        {
+            b.UseEnvironment("Testing");
+            if (configuredMinutes is not null)
+                b.UseSetting("Auth:AccessTokenMinutes", configuredMinutes);
+        });
+
+        var options = app.Services.GetRequiredService<IOptions<OpenIddictServerOptions>>();
+        Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), options.Value.AccessTokenLifetime);
     }
 }

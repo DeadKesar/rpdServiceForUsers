@@ -1,12 +1,14 @@
 using Carter;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using RpdFos.Api.Features.Directory;
 using RpdFos.Api.Infrastructure;
 using RpdFos.Core.Accounts;
 using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
 using RpdFos.Core.Directory;
+using RpdFos.Core.Mail;
 
 namespace RpdFos.Api.Features.Users;
 
@@ -20,6 +22,7 @@ public class UsersModule : ICarterModule
     public void AddRoutes(IEndpointRouteBuilder app)
     {
         var g = app.MapGroup("/api/admin/users").WithTags("Users").RequireAuthorization(Policies.Admin);
+        g.MapGet("/mail-enabled", (IOptions<MailSettings> mail) => Results.Ok(mail.Value.Enabled));
 
         // Учётные записи с ролью и связанной записью справочника сотрудников.
         g.MapGet("/", async (AppDbContext db, CancellationToken ct) =>
@@ -97,10 +100,9 @@ public class UsersModule : ICarterModule
     private static string[] Ordered(IEnumerable<string?> roles) => AppRoles.All.Where(roles.Contains).ToArray();
 
     private static IResult? RolesProblem(IReadOnlyCollection<string>? roles) =>
-        roles is null || roles.Count == 0
-            ? Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Не выбрана роль",
-                detail: "У учётной записи должна быть хотя бы одна роль.")
-            : roles.FirstOrDefault(r => !AppRoles.All.Contains(r)) is { } unknown
+        roles is null || roles.All(string.IsNullOrWhiteSpace)
+            ? Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Выберите роль")
+            : roles.Select(r => r ?? "").FirstOrDefault(r => !AppRoles.All.Contains(r)) is { } unknown
                 ? Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Неизвестная роль",
                     detail: $"Роль «{unknown}» не существует.")
                 : null;
@@ -142,6 +144,8 @@ public class UsersModule : ICarterModule
         return await links.InviteAsync(user, ct) switch
         {
             LetterResult.Sent => Results.NoContent(),
+            LetterResult.MailDisabled => Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                title: "Приглашение не отправлено", detail: "Почта выключена — задайте временный пароль."),
             LetterResult.AccountDisabled => Results.Problem(statusCode: StatusCodes.Status409Conflict,
                 title: "Учётная запись отключена", detail: "Отключённой учётной записи приглашение не отправляется: сначала верните её."),
             LetterResult.NoPublicUrl => Results.Problem(statusCode: StatusCodes.Status409Conflict,
