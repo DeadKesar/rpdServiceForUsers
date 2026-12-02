@@ -1244,8 +1244,11 @@ else
     }
 
     /// <summary>Сохраняет текущий раздел; false — не сохранён (ошибки, конфликт): из раздела не уходим.</summary>
-    private async Task<bool> SaveSectionAsync()
+    private Task<bool> SaveSectionAsync() => SaveSectionAsync(null);
+
+    private async Task<bool> SaveSectionAsync(Func<Task>? retry)
     {
+        checks++;
         var outcome = await session.SaveSectionAsync(Http, Id, current, payload, ConfirmReturnAsync);
         switch (outcome.Status)
         {
@@ -1312,7 +1315,7 @@ else
                 return false;
             default:
                 (messageIsError, message, fieldErrors) = (true, outcome.Message, outcome.Errors ?? []);
-                retryAction = outcome.CanRetry ? () => SaveSectionAsync() : null;
+                retryAction = outcome.CanRetry ? retry ?? (() => SaveSectionAsync()) : null;
                 planSaveQueued = false;
                 return false;
         }
@@ -1330,13 +1333,15 @@ else
     {
         if (conflict || current is null || payload is null || details is null || !details.Editable && !details.Actions.CorrectPlan) return;
         var (section, at, seq) = (current, edits, ++checks);
+        bool IsCurrentCheck() => seq == checks && at == edits && section == current;
         try
         {
             var value = JsonDocument.Parse(payload[section]?.ToJsonString() ?? "null").RootElement;
             var response = await Http.PostAsJsonAsync($"api/documents/{Id}/sections/{section}/check", new { version, value });
             if (!response.IsSuccessStatusCode)
             {
-                if ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.NotFound)
+                if (IsCurrentCheck() && !busy && retryAction is null
+                    && ((int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.NotFound))
                 {
                     ShowApiError(ApiErrorClassifier.Classify(response.StatusCode),
                         dirty ? () => SaveSectionAsync() : CheckSectionAsync);
@@ -1345,7 +1350,7 @@ else
                 return;
             }
             if (await response.Content.ReadFromJsonAsync<SectionChecked>() is not { } result) return;
-            if (seq != checks || at != edits || section != current) return;
+            if (!IsCurrentCheck()) return;
             sections = result.Sections;
             context!.Metadata = context.Metadata with { Sections = sections, HiddenPaths = result.HiddenPaths };
             // Замечания идут за своими записями сразу, не дожидаясь сохранения: места — по присланному содержимому.
@@ -1360,6 +1365,8 @@ else
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
+            // Фоновая проверка не заменяет «Повторить» для начатого пользователем сохранения.
+            if (!IsCurrentCheck() || busy || retryAction is not null) return;
             ShowException(e, dirty ? () => SaveSectionAsync() : CheckSectionAsync);
             StateHasChanged();
         }
@@ -1390,7 +1397,7 @@ else
 
     private async Task SaveDocumentAsync(bool exit)
     {
-        if (!await SaveSectionAsync()) return;
+        if (!await SaveSectionAsync(() => SaveDocumentAsync(exit))) return;
         actionBusy = true;
         try
         {

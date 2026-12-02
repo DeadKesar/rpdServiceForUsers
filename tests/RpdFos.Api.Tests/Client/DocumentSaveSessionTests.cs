@@ -43,6 +43,8 @@ public sealed class DocumentSaveSessionTests
     public async Task Unsaved_input_stays_on_connection_loss_and_saves_without_conflict_after_recovery()
     {
         var (session, payload, server, http) = Create();
+        session.ApplyDocumentSaved(new DocumentSaved(3, "saved_draft", "Сохранённый черновик", DateTimeOffset.UtcNow));
+        Assert.Equal("saved_draft", session.Status);
         session.MarkEdited();
         payload["general"]!["goal"] = "Несохранённый текст после правки";
 
@@ -66,6 +68,7 @@ public sealed class DocumentSaveSessionTests
         Assert.Equal(SectionSaveStatus.Saved, saved.Status);
         Assert.False(session.Dirty);
         Assert.Equal(4, session.Version);
+        Assert.Equal("draft", session.Status);
         Assert.False(session.Conflict);
         Assert.NotNull(session.SavedAt);
         Assert.Equal(2, server.SentVersions.Count);

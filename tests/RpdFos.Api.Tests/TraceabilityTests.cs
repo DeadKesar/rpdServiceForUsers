@@ -49,7 +49,7 @@ public sealed partial class TraceabilityTests
         var rows = Traceability().Select(l => RequirementRow().Match(l)).Where(m => m.Success).ToList();
 
         Assert.Empty(project.Where(id => rows.Count(r => r.Groups[1].Value == id) != 1).Order());
-        Assert.Empty(rows.Select(r => r.Groups[1].Value).Where(id => !project.Contains(id)));
+        Assert.DoesNotContain(rows.Select(r => r.Groups[1].Value), id => !project.Contains(id));
         Assert.Empty(rows.Where(r => !Statuses.Contains(r.Groups[2].Value)).Select(r => $"{r.Groups[1].Value}: «{r.Groups[2].Value}»"));
     }
 

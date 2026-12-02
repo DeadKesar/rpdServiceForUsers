@@ -76,6 +76,7 @@ public sealed class DocumentSaveSession
     public void ApplyDocumentSaved(DocumentSaved saved)
     {
         Version = saved.Version;
+        Status = saved.Status;
         StatusTitle = saved.StatusTitle;
         SavedAt = saved.SavedAt;
     }
@@ -107,11 +108,12 @@ public sealed class DocumentSaveSession
             var value = JsonDocument.Parse(payload[section]?.ToJsonString() ?? "null").RootElement;
             var response = await http.PatchAsJsonAsync($"api/documents/{documentId}/sections/{section}", new { version = Version, value }, ct);
             var problem = response.IsSuccessStatusCode ? null : await ApiErrorClassifier.ReadProblemAsync(response, ct);
+            var returnProblem = problem is { ConfirmReturn: true } ? problem : null;
 
             // Исправление принятого документа его ломает (этап 5.2): причины — исправляющему, возврат автору — по согласию.
-            if (problem is { ConfirmReturn: true })
+            if (returnProblem is not null)
             {
-                if (!await confirmReturn(problem))
+                if (!await confirmReturn(returnProblem))
                     return new(SectionSaveStatus.CancelledByReviewer);
 
                 response = await http.PatchAsJsonAsync(
@@ -123,10 +125,11 @@ public sealed class DocumentSaveSession
 
             if (response.IsSuccessStatusCode && await response.Content.ReadFromJsonAsync<SectionSaved>(ct) is { } saved)
             {
-                if (saved.Status != Status)
+                if (returnProblem is not null && saved.Status != Status)
                     return new(SectionSaveStatus.ReturnedToAuthor, Saved: saved);
 
                 Version = saved.Version;
+                Status = saved.Status;
                 StatusTitle = saved.StatusTitle;
                 SavedAt = saved.SavedAt;
 
