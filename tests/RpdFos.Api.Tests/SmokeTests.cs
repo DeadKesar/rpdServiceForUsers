@@ -15,10 +15,14 @@ public class SmokeTests(WebApplicationFactory<Program> factory)
         // автомиграции выключены, база данных для теста не нужна.
         var client = factory
             .WithWebHostBuilder(b => b.UseEnvironment("Testing"))
-            .CreateClient();
+            .CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://stand.test") });
 
         var response = await client.GetAsync("/health");
 
         response.EnsureSuccessStatusCode();
+        Assert.Equal("max-age=2592000", Assert.Single(response.Headers.GetValues("Strict-Transport-Security")));
+        Assert.Equal("nosniff", Assert.Single(response.Headers.GetValues("X-Content-Type-Options")));
+        Assert.Equal("SAMEORIGIN", Assert.Single(response.Headers.GetValues("X-Frame-Options")));
+        Assert.Equal("no-referrer", Assert.Single(response.Headers.GetValues("Referrer-Policy")));
     }
 }

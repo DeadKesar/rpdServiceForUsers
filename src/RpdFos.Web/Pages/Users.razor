@@ -10,11 +10,9 @@
 
 <h1>Пользователи</h1>
 
-@if (accounts is null)
-{
-    <p>Загрузка…</p>
-}
-else
+<BusyIndicator Message="@operation.Message" />
+<fieldset disabled="@operation.Active">
+@if (accounts is not null)
 {
     @if (!mailEnabled)
     {
@@ -93,7 +91,7 @@ else
 
 <h2 class="h4 mt-4">Новый пользователь</h2>
 
-<EditForm Model="model" OnValidSubmit="CreateAsync" style="max-width: 720px">
+<EditForm Model="model" OnValidSubmit='() => operation.RunAsync("Создание пользователя…", CreateAsync)' style="max-width: 720px">
     <DataAnnotationsValidator />
     <ValidationSummary />
 
@@ -140,7 +138,7 @@ else
         {
             <div class="input-group mb-2">
                 <input class="form-control" placeholder="Фамилия" @bind="surname" @bind:event="oninput" />
-                <button type="button" class="btn btn-outline-secondary" @onclick="SearchAsync">Найти</button>
+                <button type="button" class="btn btn-outline-secondary" @onclick='() => operation.RunAsync("Поиск сотрудника…", SearchAsync)'>Найти</button>
             </div>
             @if (candidates is not null)
             {
@@ -166,6 +164,7 @@ else
 
     <button class="btn btn-primary" type="submit">Создать</button>
 </EditForm>
+</fieldset>
 
 @if (message is not null)
 {
@@ -186,7 +185,11 @@ else
     private string? message;
     private bool messageIsError, mailEnabled;
 
-    protected override async Task OnInitializedAsync()
+    private readonly BusyOperation operation = new();
+
+    protected override Task OnInitializedAsync() => operation.RunAsync("Загрузка пользователей…", LoadAsync);
+
+    private async Task LoadAsync()
     {
         try
         {
@@ -319,7 +322,10 @@ else
             enabled ? $"Учётная запись {account.Email} возвращена." : $"Учётная запись {account.Email} отключена: вход запрещён.");
 
     // Действие с учётной записью: сообщение об итоге и обновлённый список.
-    private async Task RunAsync(Func<Task<HttpResponseMessage>> send, string done)
+    private Task RunAsync(Func<Task<HttpResponseMessage>> send, string done) =>
+        operation.RunAsync("Обновление учётной записи…", () => UpdateAccountAsync(send, done));
+
+    private async Task UpdateAccountAsync(Func<Task<HttpResponseMessage>> send, string done)
     {
         try
         {

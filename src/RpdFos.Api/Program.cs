@@ -235,7 +235,23 @@ if (app.Configuration.GetValue<bool>("Database:AutoMigrate"))
 
 // Первым: всё остальное (OpenIddict, ссылки в письмах) должно видеть внешний адрес и https, а не адрес nginx.
 if (!app.Environment.IsDevelopment())
+{
     app.UseForwardedHeaders();
+    app.UseHsts();
+}
+
+app.Use(async (context, next) =>
+{
+    context.Response.OnStarting(() =>
+    {
+        var headers = context.Response.Headers;
+        headers.XContentTypeOptions = "nosniff";
+        headers.XFrameOptions = "SAMEORIGIN";
+        headers["Referrer-Policy"] = "no-referrer";
+        return Task.CompletedTask;
+    });
+    await next();
+});
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();

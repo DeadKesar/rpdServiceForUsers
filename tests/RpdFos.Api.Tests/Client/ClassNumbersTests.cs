@@ -132,6 +132,6 @@ public sealed class ClassNumbersTests
 
         Assert.Contains("type=\"text\"", newHtml);
         Assert.Contains("value=\"1–2\"", newHtml);
-        Assert.Contains("type=\"number\"", formerHtml);
+        Assert.Matches("inputmode=\"numeric\"[^>]*value=\"1\"", formerHtml);
     }
 }

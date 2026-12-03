@@ -12,7 +12,7 @@ public sealed partial class TraceabilityTests
 {
     private static readonly string[] Statuses =
     [
-        "сделано", "сделано иначе", "частично", "нет — перспектива по решению", "нет — решения нет", "сверх проекта", "замер — A3",
+        "сделано", "сделано иначе", "нет — перспектива по решению", "сверх проекта", "проверка при эксплуатации",
     ];
 
     private static readonly string RootDir = Root();
@@ -48,9 +48,9 @@ public sealed partial class TraceabilityTests
 
         var rows = Traceability().Select(l => RequirementRow().Match(l)).Where(m => m.Success).ToList();
 
-        Assert.Empty(project.Where(id => rows.Count(r => r.Groups[1].Value == id) != 1).Order());
+        Assert.All(project, id => Assert.Single(rows, r => r.Groups[1].Value == id));
         Assert.DoesNotContain(rows.Select(r => r.Groups[1].Value), id => !project.Contains(id));
-        Assert.Empty(rows.Where(r => !Statuses.Contains(r.Groups[2].Value)).Select(r => $"{r.Groups[1].Value}: «{r.Groups[2].Value}»"));
+        Assert.All(rows, r => Assert.Contains(r.Groups[2].Value, Statuses));
     }
 
     [Fact]

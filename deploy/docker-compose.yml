@@ -31,7 +31,8 @@ services:
       - ./certs/stand:/etc/nginx/certs:ro
     networks: [front]
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     healthcheck:
       # Перенаправление 301 — nginx жив; состояние хоста проверяет его собственная проверка.
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/"]
@@ -155,6 +156,7 @@ services:
     volumes:
       # Папка копий на компьютере — лучше на другом диске, чем том базы (инструкция, раздел «Резервные копии»).
       - ${BACKUP_DIR:-./backups}:/backups
+      - backuplock:/run/backup-lock
       - ./scripts:/scripts:ro
     # Образ postgres объявляет том для данных сервера; службе он не нужен, а без этой строки при каждом пересоздании
     # контейнера оставался бы безымянный пустой том.
@@ -198,6 +200,7 @@ networks:
   mailnet:
 
 volumes:
+  backuplock:
   dbdata:
   appdata:
   mailqueue:

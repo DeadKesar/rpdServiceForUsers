@@ -1,0 +1,10 @@
+@if (Message is not null)
+{
+    <span class="small text-muted" role="status">
+        <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>@Message
+    </span>
+}
+
+@code {
+    [Parameter] public string? Message { get; set; }
+}

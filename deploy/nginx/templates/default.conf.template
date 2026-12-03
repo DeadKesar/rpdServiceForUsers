@@ -7,6 +7,19 @@ log_format stand '$remote_addr [$time_local] "$request_method $uri" $status $bod
 
 server_tokens off;
 
+# nginx добавляет заголовки и к собственным ошибкам, и к ответам API, в одном экземпляре.
+map $scheme $stand_hsts {
+    https "max-age=2592000";
+}
+add_header Strict-Transport-Security $stand_hsts always;
+add_header X-Content-Type-Options nosniff always;
+add_header X-Frame-Options SAMEORIGIN always;
+add_header Referrer-Policy no-referrer always;
+proxy_hide_header Strict-Transport-Security;
+proxy_hide_header X-Content-Type-Options;
+proxy_hide_header X-Frame-Options;
+proxy_hide_header Referrer-Policy;
+
 # TLS не ниже 1.2 (NFR-SEC-01).
 ssl_protocols TLSv1.2 TLSv1.3;
 ssl_session_cache shared:tls:5m;

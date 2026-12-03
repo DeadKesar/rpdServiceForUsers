@@ -130,6 +130,22 @@ public sealed partial class StandFilesTests
     }
 
     [Fact]
+    public void Proxy_waits_for_healthy_api() =>
+        Assert.Matches(@"depends_on:\s+api:\s+condition: service_healthy", Service("proxy"));
+
+    [Theory]
+    [InlineData("Strict-Transport-Security", "$stand_hsts")]
+    [InlineData("X-Content-Type-Options", "nosniff")]
+    [InlineData("X-Frame-Options", "SAMEORIGIN")]
+    [InlineData("Referrer-Policy", "no-referrer")]
+    public void Nginx_sets_one_security_header_even_on_errors(string header, string value)
+    {
+        Assert.Contains($"add_header {header} {value} always;", Nginx);
+        Assert.Contains($"proxy_hide_header {header};", Nginx);
+        Assert.Contains("https \"max-age=2592000\";", Nginx);
+    }
+
+    [Fact]
     public void Nginx_limits_tls_and_body_size_and_hides_query()
     {
         Assert.Equal("TLSv1.2 TLSv1.3", Regex.Match(Nginx, "ssl_protocols ([^;]+);").Groups[1].Value);

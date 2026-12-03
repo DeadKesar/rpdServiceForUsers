@@ -12,6 +12,7 @@
 
 <p><a href="documents">← Мои документы</a></p>
 <h1>Создание документа</h1>
+<BusyIndicator Message="@operation.Message" />
 
 @if (message is not null)
 {
@@ -28,10 +29,10 @@
 <div class="mb-3" style="max-width: 960px">
     <label class="form-label d-block">Тип документа</label>
     <div class="btn-group" role="group" aria-label="Тип документа">
-        <button type="button" class="btn @(docType == RpdType ? "btn-primary" : "btn-outline-primary")" disabled="@busy"
-                aria-pressed="@(docType == RpdType ? "true" : "false")" @onclick="() => SelectTypeAsync(RpdType)">РПД</button>
-        <button type="button" class="btn @(docType == FosType ? "btn-primary" : "btn-outline-primary")" disabled="@busy"
-                aria-pressed="@(docType == FosType ? "true" : "false")" @onclick="() => SelectTypeAsync(FosType)">ФОС</button>
+        <button type="button" class="btn @(docType == RpdType ? "btn-primary" : "btn-outline-primary")" disabled="@operation.Active"
+                aria-pressed="@(docType == RpdType ? "true" : "false")" @onclick='() => operation.RunAsync("Загрузка шаблонов…", () => SelectTypeAsync(RpdType))'>РПД</button>
+        <button type="button" class="btn @(docType == FosType ? "btn-primary" : "btn-outline-primary")" disabled="@operation.Active"
+                aria-pressed="@(docType == FosType ? "true" : "false")" @onclick='() => operation.RunAsync("Загрузка шаблонов…", () => SelectTypeAsync(FosType))'>ФОС</button>
     </div>
     @if (docType == FosType)
     {
@@ -65,7 +66,7 @@
                 <a href="@($"documents/{chosen.Id}")"><strong>«@chosen.Title»</strong></a>
                 · @chosen.StatusTitle · @chosen.AuthorName
             </span>
-            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="() => basis = null">Без основы</button>
+            <button class="btn btn-sm btn-outline-secondary" disabled="@operation.Active" @onclick="() => basis = null">Без основы</button>
         </div>
         <div class="form-text">
             Из основы перенесётся то, что вводил автор; поля из учебного плана и справочников возьмутся заново. Не
@@ -75,7 +76,7 @@
     else
     {
         <div>
-            <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="ToggleChoosingAsync">
+            <button class="btn btn-sm btn-outline-primary" disabled="@operation.Active" @onclick='() => operation.RunAsync("Загрузка основ…", ToggleChoosingAsync)'>
                 @(choosing ? "Не выбирать основу" : "Создать на основе документа…")
             </button>
         </div>
@@ -83,13 +84,13 @@
         {
             <input class="form-control form-control-sm mt-2" placeholder="Поиск по названию, дисциплине или автору"
                    @bind="baseFilter" @bind:event="oninput" />
-            <select class="form-select form-select-sm mt-1" size="8" @onchange="PickBase">
+            <select class="form-select form-select-sm mt-1" size="8" disabled="@operation.Active" @onchange="PickBase">
                 @foreach (var b in FilteredBases)
                 {
                     <option value="@b.Id">@b.Title — @b.StatusTitle, @b.AuthorName</option>
                 }
             </select>
-            @if (!Bases.Any())
+            @if (!operation.Active && !Bases.Any())
             {
                 <div class="form-text">Документов, которые можно взять основой, нет: нужны свои @TypeTitle или @TypeTitle закреплённых за вами дисциплин.</div>
             }
@@ -99,14 +100,14 @@
 
 <div class="mb-3" style="max-width: 960px">
     <label class="form-label">Опубликованный шаблон @TypeTitle</label>
-    <select class="form-select" @bind="templateId" @bind:after="LoadDisciplinesAsync">
+    <select class="form-select" disabled="@operation.Active" @bind="templateId" @bind:after='() => operation.RunAsync("Загрузка дисциплин…", LoadDisciplinesAsync)'>
         <option value="">— выберите шаблон —</option>
         @foreach (var t in templates)
         {
             <option value="@t.Id">@t.Name — @(t.Plan?.Title ?? "план не привязан"), редакция @t.Revision</option>
         }
     </select>
-    @if (templates.Count == 0)
+    @if (!operation.Active && templates.Count == 0)
     {
         <div class="form-text">
             @(fosRpd is not null
@@ -201,7 +202,7 @@
                                     }
                                     else
                                     {
-                                        <button class="btn btn-sm btn-primary ms-1" disabled="@busy" @onclick="() => CreateAsync(d)">Создать на основе</button>
+                                        <button class="btn btn-sm btn-primary ms-1" disabled="@operation.Active" @onclick='() => operation.RunAsync("Создание документа…", () => CreateAsync(d))'>Создать на основе</button>
                                     }
                                 }
                             }
@@ -217,7 +218,7 @@
                                 }
                                 else
                                 {
-                                    <button class="btn btn-sm btn-primary" disabled="@busy" @onclick="() => CreateAsync(d)">
+                                    <button class="btn btn-sm btn-primary" disabled="@operation.Active" @onclick='() => operation.RunAsync("Создание документа…", () => CreateAsync(d))'>
                                         @(basis is null ? "Создать ФОС" : "Создать на основе")
                                     </button>
                                 }
@@ -250,7 +251,7 @@
                                 }
                                 else
                                 {
-                                    <button class="btn btn-sm btn-primary ms-1" disabled="@busy" @onclick="() => CreateAsync(d)">Создать на основе</button>
+                                    <button class="btn btn-sm btn-primary ms-1" disabled="@operation.Active" @onclick='() => operation.RunAsync("Создание документа…", () => CreateAsync(d))'>Создать на основе</button>
                                 }
                             }
                             else if (d.DocumentStatus == "approved")
@@ -267,7 +268,7 @@
                             }
                             else
                             {
-                                <button class="btn btn-sm btn-primary" disabled="@busy" @onclick="() => CreateAsync(d)">
+                                <button class="btn btn-sm btn-primary" disabled="@operation.Active" @onclick='() => operation.RunAsync("Создание документа…", () => CreateAsync(d))'>
                                     @(basis is null ? "Создать РПД" : "Создать на основе")
                                 </button>
                             }
@@ -324,7 +325,7 @@
     private string? message;
     private bool messageIsError;
     private Guid? existingId;
-    private bool busy;
+    private readonly BusyOperation operation = new();
 
     private TemplateItem? SelectedTemplate => templates.FirstOrDefault(t => t.Id.ToString() == templateId);
 
@@ -332,7 +333,9 @@
     private IEnumerable<DocumentListItem> FilteredBases => Bases.Where(b => baseFilter.Length == 0 ||
         $"{b.Title} {b.DisciplineName} {b.AuthorName}".Contains(baseFilter.Trim(), StringComparison.CurrentCultureIgnoreCase));
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync() => operation.RunAsync("Загрузка данных документа…", LoadAsync);
+
+    private async Task LoadAsync()
     {
         try
         {
@@ -478,7 +481,6 @@
 
     private async Task CreateAsync(DisciplineOption discipline)
     {
-        busy = true;
         message = null;
         existingId = null;
         try
@@ -505,10 +507,6 @@
         catch (AccessTokenNotAvailableException e)
         {
             e.Redirect();
-        }
-        finally
-        {
-            busy = false;
         }
     }
 

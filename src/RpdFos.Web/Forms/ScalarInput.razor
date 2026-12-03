@@ -20,8 +20,8 @@
                @onchange="e => SetValue(e.Value is true ? JsonValue.Create(true) : null)" />
         break;
     case "integer" or "number":
-        <input type="number" class="form-control @Size @MissingClass" readonly="@ReadOnly" value="@Current"
-               step="@(Kind == "integer" ? "1" : "any")" @oninput="e => InputNumber(e.Value as string)" @onchange="e => SetNumber(e.Value as string)" />
+        <input type="text" inputmode="@(Kind == "integer" ? "numeric" : "decimal")" class="form-control @Size @MissingClass" readonly="@ReadOnly" value="@NumberText"
+               @oninput="e => InputNumber(e.Value as string)" @onchange="e => SetNumber(e.Value as string)" />
         break;
     case "date":
         <input type="date" class="form-control @Size @MissingClass" readonly="@ReadOnly" value="@Current"
@@ -72,6 +72,8 @@
 
     private string Current => Text(Value) ?? "";
 
+    private string NumberText => Value?.GetValueKind() == JsonValueKind.Number ? Current.Replace('.', ',') : Current;
+
     private void SetText(string? text) => SetValue(string.IsNullOrWhiteSpace(text) ? null : JsonValue.Create(text.Trim()));
 
     // Строка схемы — один абзац: перевод строки из многострочного поля становится пробелом, в печати он разорвал бы запись.
@@ -85,18 +87,28 @@
 
     // Число, которое не разбирается, остаётся строкой — его отклонит проверка черновика с понятным сообщением.
     private void SetNumber(string? text) => SetValue(
-        string.IsNullOrWhiteSpace(text) ? null : ParseNumber(text) ?? JsonValue.Create(text));
+        string.IsNullOrWhiteSpace(text) ? null : ParseNumber(Kind, text) ?? JsonValue.Create(text));
 
-    // Недонабранное число («-», «1.») в содержимое не пишется, правка только отмечается: перерисовка с разобранным
-    // значением стёрла бы набранное. Значение установит уход из поля.
+    // Недонабранное или недопустимое число остаётся текстом: автосохранение не должно записать прежнее значение
+    // или только целую часть набранной дроби. При уходе из поля SetNumber завершает разбор.
     private void InputNumber(string? text)
     {
-        if (ParseNumber(text) is { } number && number.ToString() == text) InputValue(number);
-        else Context.Edited();
+        if (ParseNumber(Kind, text) is { } number && number.ToJsonString() == text?.Replace(',', '.')) InputValue(number);
+        else InputText(text);
     }
 
-    private JsonValue? ParseNumber(string? text) =>
-        Kind == "integer" && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var i) ? JsonValue.Create(i)
-        : decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out var d) ? JsonValue.Create(d)
-        : null;
+    public static JsonValue? ParseNumber(string kind, string? text)
+    {
+        if (kind == "integer")
+        {
+            if (int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer))
+                return JsonValue.Create(integer);
+            return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var largeInteger)
+                ? JsonValue.Create(largeInteger) : null;
+        }
+
+        const NumberStyles style = NumberStyles.Integer | NumberStyles.AllowDecimalPoint;
+        return decimal.TryParse(text?.Replace(',', '.'), style, CultureInfo.InvariantCulture, out var number)
+            ? JsonValue.Create(number) : null;
+    }
 }

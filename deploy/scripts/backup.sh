@@ -76,7 +76,8 @@ pick() {
 }
 
 loop() {
-    touch /tmp/started
+    # Отсчёт до первой копии должен переживать перезапуск и пересоздание контейнера.
+    [ -e "$DIR/.first-start" ] || touch "$DIR/.first-start"
     at_s=$(printf '%s' "$AT" | awk -F: '{ print $1 * 3600 + $2 * 60 }')
     # День последней копии: после перезагрузки ночью копию не делаем второй раз, а после пропущенной ночи — сразу.
     last=$(scheduled | tail -n 1 | cut -c8-15)
@@ -84,35 +85,41 @@ loop() {
     down=0
     log "служба копирования: ежедневно в $AT, хранится $KEEP копий, папка $DIR"
     while true; do
-        today=$(date +%Y%m%d)
-        now_s=$(date +'%H %M %S' | awk '{ print $1 * 3600 + $2 * 60 + $3 }')
-        epoch=$(date +%s)
-        # База недоступна — ждём её: копия будет сразу, как она ответит. Сообщение одно, а не каждые 30 с.
-        if ! tables=$(table_count "$DB" 2> /tmp/psql.err); then
-            [ "$down" -eq 1 ] || log "база недоступна, жду: $(head -n 1 /tmp/psql.err)"
-            down=1
-            sleep 30
-            continue
-        fi
-        [ "$down" -eq 0 ] || log "база снова доступна"
-        down=0
-        # Пока хост не применил миграции, база пуста: такую копию не делаем.
-        if [ "$tables" -eq 0 ]; then
-            sleep 30
-            continue
-        fi
-        # Условие «после времени копии и сегодня ещё не делали», а не точное время: переживает сон компьютера.
-        if [ "$today" != "$last" ] && [ "$now_s" -ge "$at_s" ] && [ "$epoch" -ge "$retry" ]; then
-            if make_backup rpdfos; then
-                last=$today
-                prune
-            else
-                retry=$((epoch + 3600))
-                log "повтор через час"
-            fi
+        # Дескриптор открыт на общем томе Linux. При остановке процесса ядро снимает блокировку.
+        if flock -n 9; then
+            scheduled_tick
+            flock -u 9
         fi
         sleep 30
     done
+}
+
+scheduled_tick() {
+    today=$(date +%Y%m%d)
+    now_s=$(date +'%H %M %S' | awk '{ print $1 * 3600 + $2 * 60 + $3 }')
+    epoch=$(date +%s)
+    # База недоступна — ждём её: копия будет сразу, как она ответит. Сообщение одно, а не каждые 30 с.
+    if ! tables=$(table_count "$DB" 2> /tmp/psql.err); then
+        [ "$down" -eq 1 ] || log "база недоступна, жду: $(head -n 1 /tmp/psql.err)"
+        down=1
+        return
+    fi
+    [ "$down" -eq 0 ] || log "база снова доступна"
+    down=0
+    # Пока хост не применил миграции, база пуста: такую копию не делаем.
+    if [ "$tables" -eq 0 ]; then
+        return
+    fi
+    # Условие «после времени копии и сегодня ещё не делали», а не точное время: переживает сон компьютера.
+    if [ "$today" != "$last" ] && [ "$now_s" -ge "$at_s" ] && [ "$epoch" -ge "$retry" ]; then
+        if make_backup rpdfos; then
+            last=$today
+            prune
+        else
+            retry=$((epoch + 3600))
+            log "повтор через час"
+        fi
+    fi
 }
 
 list() {
@@ -213,18 +220,21 @@ restore() {
 # Здоровье: служба жива и копии идут — свежая копия или недавний запуск (до первой копии).
 check() {
     # 1560 минут — сутки и два часа запаса на медленную копию.
-    find "$DIR" -name 'rpdfos-*.dump' -mmin -1560 | grep -q . && return 0
-    find /tmp/started -mmin -1560 | grep -q .
+    if [ -n "$(scheduled)" ]; then
+        find "$DIR" -name 'rpdfos-*.dump' -mmin -1560 | grep -q .
+    else
+        find "$DIR/.first-start" -mmin -1560 | grep -q .
+    fi
 }
 
 cmd="${1:-loop}"
 [ "$#" -eq 0 ] || shift
 case "$cmd" in
-    loop) loop ;;
-    now) make_backup rpdfos || exit 1; prune ;;
+    loop) loop 9</run/backup-lock ;;
+    now) (flock -x 9; make_backup rpdfos || exit 1; prune) 9</run/backup-lock ;;
     list) list ;;
     verify) verify "$@" ;;
-    restore) restore "$@" ;;
+    restore) (flock -x 9; restore "$@") 9</run/backup-lock ;;
     check) check ;;
     *) fail "неизвестная команда $cmd (loop, now, list, verify, restore, check)" ;;
 esac

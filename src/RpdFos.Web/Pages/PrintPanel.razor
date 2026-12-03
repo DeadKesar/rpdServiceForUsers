@@ -13,15 +13,11 @@
     <div class="card-body py-2">
         <div class="d-flex flex-wrap align-items-center gap-2">
             <span class="fw-semibold me-2">Печатная форма</span>
-            <button class="btn btn-sm btn-outline-secondary" disabled="@Busy" @onclick='() => PrintAsync("docx")'>Сформировать DOCX</button>
-            <button class="btn btn-sm btn-outline-secondary" disabled="@Busy" @onclick='() => PrintAsync("pdf")'>Сформировать PDF</button>
-            @if (current is { InProgress: true })
-            {
-                <span class="small text-muted">
-                    <span class="spinner-border spinner-border-sm me-1" role="status"></span>
-                    @current.Format.ToUpperInvariant(): @StatusTitle(current.Status)…
-                </span>
-            }
+            <button class="btn btn-sm btn-outline-secondary" disabled="@operation.Active" @onclick='() => operation.RunAsync("Подготовка DOCX…", () => PrintAsync("docx"))'>Сформировать DOCX</button>
+            <button class="btn btn-sm btn-outline-secondary" disabled="@operation.Active" @onclick='() => operation.RunAsync("Подготовка PDF…", () => PrintAsync("pdf"))'>Сформировать PDF</button>
+            <BusyIndicator Message="@(current is { InProgress: true }
+                ? $"{current.Format.ToUpperInvariant()}: {StatusTitle(current.Status)}…"
+                : operation.Message ?? (loadingDocument ? "Загрузка списка файлов…" : null))" />
         </div>
         @if (message is not null)
         {
@@ -29,7 +25,7 @@
                 <span>@message</span>
                 @if (canRetryLoad)
                 {
-                    <button type="button" class="btn btn-sm btn-outline-danger py-0" @onclick="LoadAsync">Повторить</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger py-0" disabled="@operation.Active" @onclick='() => operation.RunAsync("Загрузка списка файлов…", LoadAsync)'>Повторить</button>
                 }
             </div>
         }
@@ -54,10 +50,10 @@
                             <td>
                                 @if (item.FileId is not null)
                                 {
-                                    <button class="btn btn-link btn-sm p-0 me-2" @onclick="() => DownloadAsync(item)">Скачать</button>
+                                    <button class="btn btn-link btn-sm p-0 me-2" disabled="@operation.Active" @onclick='() => operation.RunAsync("Скачивание файла…", () => DownloadAsync(item))'>Скачать</button>
                                     @if (item.Format == "pdf")
                                     {
-                                        <button class="btn btn-link btn-sm p-0 me-2" @onclick="() => PreviewAsync(item)">Просмотреть</button>
+                                        <button class="btn btn-link btn-sm p-0 me-2" disabled="@operation.Active" @onclick='() => operation.RunAsync("Загрузка предпросмотра…", () => PreviewAsync(item))'>Просмотреть</button>
                                     }
                                     <span class="text-muted">@Size(item.SizeBytes), хранится до @item.ExpiresAt?.ToLocalTime().ToString("dd.MM.yyyy")</span>
                                 }
@@ -114,22 +110,35 @@
     private string? previewName;
     private readonly CancellationTokenSource stop = new();
 
-    private bool Busy => current is { InProgress: true };
+    private readonly BusyOperation operation = new();
+    private bool loadingDocument;
 
     // Перечитываем список формирований только при смене документа и после завершения формирования (этап 8.1, шаг B2),
     // а не при каждой перерисовке родительского редактора из-за делегата BeforePrint.
     protected override async Task OnParametersSetAsync()
     {
         if (loadedDocumentId == DocumentId) return;
-        loadedDocumentId = DocumentId;
-        await LoadAsync();
+        var documentId = DocumentId;
+        loadedDocumentId = documentId;
+        loadingDocument = true;
+        try
+        {
+            await LoadAsync();
+        }
+        finally
+        {
+            if (loadedDocumentId == documentId) loadingDocument = false;
+        }
     }
 
     private async Task LoadAsync()
     {
+        var documentId = DocumentId;
         try
         {
-            items = await Http.GetFromJsonAsync<List<GenerationItem>>($"api/documents/{DocumentId}/generations") ?? [];
+            var generations = await Http.GetFromJsonAsync<List<GenerationItem>>($"api/documents/{documentId}/generations");
+            if (DocumentId != documentId) return;
+            items = generations ?? [];
             if (message is ConnectionLoss.Message or ApiErrorClassifier.ServerErrorMessage) message = null; // связь вернулась: прежнее сообщение уже неверно
             canRetryLoad = false;
         }
@@ -139,6 +148,7 @@
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
+            if (DocumentId != documentId) return;
             // Сервер перестал отвечать при открытой странице: список остаётся прежним, причина — в сообщении панели.
             var err = ApiErrorClassifier.Classify(e);
             (message, canRetryLoad) = (err.Message, err.CanRetry);
