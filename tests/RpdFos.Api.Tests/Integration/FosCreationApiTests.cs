@@ -586,6 +586,21 @@ public class FosCreationApiTests(DatabaseFixture fixture) : AssignmentTestBase(f
     }
 
     [Fact]
+    public async Task Task_bank_rejects_non_positive_numbers()
+    {
+        var (author, fos, version) = await FosWithBankAsync("Б1.О.11");
+        var value = JsonNode.Parse(BankSample)!;
+        value[0]!["tasks"]![0]!["number"] = 0;
+
+        var response = await author.PatchAsJsonAsync(Url(fos, "sections/task_bank"),
+            new SectionUpdateRequest(version, JsonSerializer.SerializeToElement(value)));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var problem = (await response.Content.ReadFromJsonAsync<ProblemDetails>())!;
+        Assert.Contains("Номер задания должен быть целым числом больше нуля", problem.Detail);
+    }
+
+    [Fact]
     public async Task The_cross_check_holds_the_fos_by_the_rpd_status_and_reaches_both_documents()
     {
         var (author, fos, version) = await FosWithBankAsync("Б1.О.11");

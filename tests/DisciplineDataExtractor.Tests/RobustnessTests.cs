@@ -1,3 +1,6 @@
+using System.IO.Compression;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Wordprocessing;
 using Xunit;
 
 namespace DisciplineDataExtractor.Tests;
@@ -29,6 +32,56 @@ public class RobustnessTests
 
         Assert.Empty(result.Matrix);
         Assert.Contains(result.Issues, i => i.Severity == IssueSeverity.Error && i.Message.Contains("матрицы"));
+    }
+
+    [Fact]
+    public void Office_archive_with_too_many_entries_is_rejected()
+    {
+        using var buffer = new MemoryStream();
+        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            for (var i = 0; i <= OfficeArchive.MaxEntries; i++)
+                archive.CreateEntry($"{i}.txt");
+
+        var error = Assert.Throws<InvalidDataException>(() => OfficeArchive.Check(buffer.ToArray()));
+        Assert.Contains("записей", error.Message);
+    }
+
+    [Fact]
+    public void Office_archive_over_the_expansion_limit_is_rejected()
+    {
+        using var buffer = new MemoryStream();
+        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var entry = archive.CreateEntry("sample.txt", CompressionLevel.Fastest).Open();
+            var block = new byte[1024 * 1024];
+            for (long size = 0; size <= OfficeArchive.MaxExpandedBytes; size += block.Length)
+                entry.Write(block);
+        }
+        var error = Assert.Throws<InvalidDataException>(() => OfficeArchive.Check(buffer.ToArray()));
+        Assert.Contains("Размер распакованного архива", error.Message);
+    }
+
+    [Fact]
+    public void Matrix_with_an_out_of_range_grid_span_is_reported()
+    {
+        using var buffer = new MemoryStream();
+        var input = Fixtures.Input();
+        buffer.Write(input.CompetenceMatrix.Content);
+        buffer.Position = 0;
+        using (var doc = WordprocessingDocument.Open(buffer, true))
+        {
+            var table = doc.MainDocumentPart!.Document!.Body!.Elements<Table>().First();
+            var cell = table.Elements<TableRow>().First().Elements<TableCell>().First();
+            cell.TableCellProperties ??= new TableCellProperties();
+            cell.TableCellProperties.GridSpan = new GridSpan { Val = 64 };
+        }
+        var result = new DataExtractor().Extract(input with
+        {
+            CompetenceMatrix = new SourceFile(input.CompetenceMatrix.FileName, buffer.ToArray())
+        });
+
+        Assert.Contains(result.Issues, i => i.File == input.CompetenceMatrix.FileName &&
+            i.Severity == IssueSeverity.Error && i.Message.Contains("Некорректное объединение ячеек"));
     }
 
     [Fact]

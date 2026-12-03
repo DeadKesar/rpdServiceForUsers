@@ -45,6 +45,7 @@ public sealed record DocumentViewer(
         me is not null && document.AuthorId == me,
         user.IsInRole(AppRoles.Methodist),
         user.IsInRole(AppRoles.Methodist) || user.IsInRole(AppRoles.Admin),
-        user.IsInRole(AppRoles.Approver) && me is Guid id && await approval.HasSeatAsync(document.Id, id, ct),
+        DocumentVisibility.AllowsSignatory(document) && user.IsInRole(AppRoles.Approver)
+            && me is Guid id && await approval.HasSeatAsync(document.Id, id, ct),
         user.IsInRole(AppRoles.Admin));
 }

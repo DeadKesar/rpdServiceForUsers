@@ -3,10 +3,13 @@ using Carter;
 using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.IdentityModel.Tokens;
 using OpenIddict.Abstractions;
 using OpenIddict.Server.AspNetCore;
+using RpdFos.Api.Pages.Account;
 using RpdFos.Core.Data.Entities;
+using RpdFos.Core.Directory;
 using static OpenIddict.Abstractions.OpenIddictConstants;
 
 namespace RpdFos.Api.Features.Auth;
@@ -27,7 +30,8 @@ public class ConnectModule : ICarterModule
 
     // Запрос кода авторизации. Пользователь не вошёл — отправляем на страницу входа
     // и возвращаемся сюда же; вошёл — выдаём код (экран согласия не нужен: клиент свой).
-    private static async Task<IResult> Authorize(HttpContext http, UserManager<AppUser> users)
+    private static async Task<IResult> Authorize(HttpContext http, UserManager<AppUser> users, SignInManager<AppUser> signIn,
+        DirectoryAccounts directory, ITempDataDictionaryFactory tempData, CancellationToken ct)
     {
         var request = http.GetOpenIddictServerRequest()
             ?? throw new InvalidOperationException("Запрос OpenID Connect не найден.");
@@ -36,10 +40,16 @@ public class ConnectModule : ICarterModule
         // Пароль, заданный администратором, надо сменить до входа в приложение (этап 8, A7). Обычно это выясняет страница
         // входа, но сеанс мог быть открыт до того, как администратор задал новый пароль: такого не пускаем дальше.
         var user = auth.Succeeded ? await users.GetUserAsync(auth.Principal!) : null;
-        var mustChange = user is { MustChangePassword: true };
+        var available = user is not null && await signIn.CanSignInAsync(user) && !await users.IsLockedOutAsync(user)
+            && await directory.FindIdBySubjectAsync(await users.GetUserIdAsync(user), ct) is not null;
+        var mustChange = available && user is { MustChangePassword: true };
+        if (available && !mustChange)
+            available = await signIn.ValidateSecurityStampAsync(auth.Principal) is not null;
+        if (auth.Succeeded && (!available || mustChange))
+            await http.SignOutAsync(IdentityConstants.ApplicationScheme);
         // Тихий вход клиента (prompt=none) не вошедшему — сразу login_required, как в образцах OpenIddict. Иначе
         // скрытое окно клиента открывает страницу входа и клиент ждёт ответа до тайм-аута, ~10 с (этап 6, A4).
-        if ((!auth.Succeeded || mustChange) && request.HasPromptValue(PromptValues.None))
+        if ((!available || mustChange) && request.HasPromptValue(PromptValues.None))
             return Results.Forbid(
                 new AuthenticationProperties(new Dictionary<string, string?>
                 {
@@ -47,7 +57,7 @@ public class ConnectModule : ICarterModule
                     [OpenIddictServerAspNetCoreConstants.Properties.ErrorDescription] = "Пользователь не вошёл в систему."
                 }),
                 [OpenIddictServerAspNetCoreDefaults.AuthenticationScheme]);
-        if (!auth.Succeeded)
+        if (!available || user is null)
             return Results.Challenge(
                 new AuthenticationProperties
                 {
@@ -57,13 +67,13 @@ public class ConnectModule : ICarterModule
 
         if (mustChange)
         {
-            // Сеанс закрываем: прежний пароль уже не действует, а новый человек задаёт на странице смены и входит заново.
-            await http.SignOutAsync(IdentityConstants.ApplicationScheme);
+            // Адрес нужен форме смены пароля, но не должен попадать в URL и журнал запросов.
+            var data = tempData.GetTempData(http);
+            data[ChangePasswordModel.TemporaryEmailKey] = user.Email;
+            data.Save();
             var back = http.Request.PathBase + http.Request.Path + http.Request.QueryString;
-            return Results.Redirect($"{http.Request.PathBase}/Account/ChangePassword?ReturnUrl={Uri.EscapeDataString(back)}&Email={Uri.EscapeDataString(user!.Email ?? "")}");
+            return Results.Redirect($"{http.Request.PathBase}/Account/ChangePassword?ReturnUrl={Uri.EscapeDataString(back)}");
         }
-        if (user is null)
-            throw new InvalidOperationException("Пользователь не найден.");
 
         var identity = new ClaimsIdentity(
             authenticationType: TokenValidationParameters.DefaultAuthenticationType,
@@ -80,7 +90,7 @@ public class ConnectModule : ICarterModule
 
     // Обмен кода авторизации (или refresh-токена) на токены доступа и идентификации.
     private static async Task<IResult> Exchange(
-        HttpContext http, UserManager<AppUser> users, SignInManager<AppUser> signIn)
+        HttpContext http, UserManager<AppUser> users, SignInManager<AppUser> signIn, DirectoryAccounts directory, CancellationToken ct)
     {
         var request = http.GetOpenIddictServerRequest()
             ?? throw new InvalidOperationException("Запрос OpenID Connect не найден.");
@@ -93,7 +103,8 @@ public class ConnectModule : ICarterModule
         // Отключённая администратором учётная запись (бессрочная блокировка) не получает и не обновляет токены.
         // Так же — не обновляет токены тот, кому администратор задал временный пароль и кто его ещё не сменил (этап 8, A7):
         // приложение откроется только после смены, через страницу входа.
-        if (user is null || user.MustChangePassword || !await signIn.CanSignInAsync(user) || await users.IsLockedOutAsync(user))
+        if (user is null || user.MustChangePassword || !await signIn.CanSignInAsync(user) || await users.IsLockedOutAsync(user)
+            || await directory.FindIdBySubjectAsync(await users.GetUserIdAsync(user), ct) is null)
             return Results.Forbid(
                 new AuthenticationProperties(new Dictionary<string, string?>
                 {

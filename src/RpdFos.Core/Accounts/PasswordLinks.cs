@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenIddict.Abstractions;
+using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
 using RpdFos.Core.Mail;
 
@@ -38,7 +41,7 @@ public enum LetterResult
 /// </summary>
 public sealed class PasswordLinks(
     UserManager<AppUser> users, IMailSender mail, IOptions<MailSettings> mailSettings, IOptions<AccountSettings> accountSettings,
-    TimeProvider clock, ILogger<PasswordLinks> log)
+    TimeProvider clock, ILogger<PasswordLinks> log, AppDbContext db, IOpenIddictTokenManager tokens)
 {
     /// <summary>Имя провайдера токена приглашения (регистрируется хостом) и назначение токена.</summary>
     public const string InvitationProvider = "Invitation";
@@ -122,17 +125,23 @@ public sealed class PasswordLinks(
         if (user.IsDisabled)
             return Failed(DisabledCode, "Учётная запись отключена администратором.");
 
+        await using var transaction = await db.Database.BeginTransactionAsync();
         var reset = await users.ResetPasswordAsync(user, resetToken, password ?? "");
         if (!reset.Succeeded) return reset;
 
-        await users.ResetAccessFailedCountAsync(user);
-        await users.SetLockoutEndDateAsync(user, null);
+        var cleared = await users.ResetAccessFailedCountAsync(user);
+        if (!cleared.Succeeded) return cleared;
+        var unlocked = await users.SetLockoutEndDateAsync(user, null);
+        if (!unlocked.Succeeded) return unlocked;
         // Человек сам задал пароль по ссылке — временный пароль администратора больше не действует (этап 8, A7).
         if (user.MustChangePassword)
         {
             user.MustChangePassword = false;
-            await users.UpdateAsync(user);
+            var updated = await users.UpdateAsync(user);
+            if (!updated.Succeeded) return updated;
         }
+        await tokens.RevokeBySubjectAsync(await users.GetUserIdAsync(user));
+        await transaction.CommitAsync();
         return IdentityResult.Success;
     }
 

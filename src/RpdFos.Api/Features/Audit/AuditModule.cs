@@ -23,6 +23,9 @@ public class AuditModule : ICarterModule
         Guid? userId = null, DateOnly? from = null, DateOnly? to = null, string? eventType = null,
         int skip = 0, int take = AuditJournal.DefaultPage)
     {
+        if (from == DateOnly.MinValue || from == DateOnly.MaxValue || to == DateOnly.MinValue || to == DateOnly.MaxValue)
+            return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Период задан неверно",
+                detail: "Граничные даты календаря недоступны для отбора журнала.");
         if (from is { } start && to is { } end && end < start)
             return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Период задан неверно",
                 detail: "Дата «по» раньше даты «с». Поменяйте даты местами.");

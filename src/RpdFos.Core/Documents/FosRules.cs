@@ -25,7 +25,19 @@ internal static partial class FosContent
         (payload?["task_bank"] as JsonArray ?? []).OfType<JsonObject>().Select(g => new Group(
             Text(g["group"]) ?? "", Text(g["kind"]) ?? "", Number(g["section_number"]),
             Numbers(g["semesters"]), Text(g["control_form"]) ?? "",
-            (g["tasks"] as JsonArray ?? []).OfType<JsonObject>().Select(t => Number(t["number"])).OfType<int>().ToList())).ToList();
+            (g["tasks"] as JsonArray ?? []).OfType<JsonObject>().Select(t => Number(t["number"])).OfType<int>()
+                .Where(n => n > 0).ToList())).ToList();
+
+    public static IEnumerable<DocumentValidationError> TaskNumberErrors(JsonArray bank)
+    {
+        for (var group = 0; group < bank.Count; group++)
+        {
+            if (bank[group] is not JsonObject g || g["tasks"] is not JsonArray tasks) continue;
+            for (var task = 0; task < tasks.Count; task++)
+                if (tasks[task] is JsonObject t && t["number"] is { } value && Number(value) is not > 0)
+                    yield return new($"/task_bank/{group}/tasks/{task}/number", "Номер задания должен быть целым числом больше нуля");
+        }
+    }
 
     /// <summary>Ссылки обеих таблиц паспорта — «раздел → задания» и «индикатор → задания».</summary>
     public static List<TaskReference> References(JsonNode? payload)
@@ -164,7 +176,8 @@ public sealed class FosPassportConsistent : IValidationRule
             }
             else if (from is { } f && to is { } t)
             {
-                var missing = t - f > MaxRange ? [] : Enumerable.Range(f, Math.Max(0, t - f + 1)).Where(n => !have.Contains(n)).ToList();
+                var count = (long)t - f + 1;
+                var missing = count is > 0 and <= MaxRange ? Enumerable.Range(f, (int)count).Where(n => !have.Contains(n)).ToList() : [];
                 if (missing.Count > 0)
                     yield return new(reference.Path, $"{reference.Owner}: в группе «{reference.Group}» нет заданий № {FosContent.Enumerate(missing)}");
             }
@@ -190,9 +203,21 @@ public sealed class FosPassportConsistent : IValidationRule
 
         foreach (var group in bank.Where(g => g.Numbers.Count > 0))
         {
-            var gaps = Enumerable.Range(1, group.Numbers.Max()).Except(group.Numbers).ToList();
-            if (gaps.Count > 0)
-                yield return new("/task_bank", $"В группе «{group.Name}» пропущены номера: {FosContent.Enumerate(gaps)} — «Перенумеровать» уберёт пропуски");
+            var numbersInOrder = group.Numbers.Distinct().Order().ToList();
+            var missing = numbersInOrder[^1] - numbersInOrder.Count;
+            if (missing == 0) continue;
+
+            // В сообщении достаточно восьми примеров, даже если между заданиями миллионы пропусков.
+            var examples = new List<int>(8);
+            var previous = 0;
+            foreach (var number in numbersInOrder)
+            {
+                for (var gap = previous + 1; gap < number && examples.Count < 8; gap++) examples.Add(gap);
+                if (examples.Count == 8) break;
+                previous = number;
+            }
+            var extra = missing > examples.Count ? $" и ещё {missing - examples.Count}" : "";
+            yield return new("/task_bank", $"В группе «{group.Name}» пропущены номера: {string.Join(", ", examples)}{extra} — «Перенумеровать» уберёт пропуски");
         }
     }
 }

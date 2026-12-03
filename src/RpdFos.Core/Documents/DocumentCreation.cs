@@ -48,7 +48,8 @@ public enum DocumentCreationProblem
     RpdArchived,
 
     /// <summary>У дисциплины нет РПД, по которой можно создать ФОС: не создана, удалена или в архиве (B3) — 409.</summary>
-    NoRpd
+    NoRpd,
+    TitleTooLong
 }
 
 public sealed record DocumentCreationResult(Document? Document, DocumentCreationProblem? Problem = null, string? Detail = null,
@@ -202,6 +203,10 @@ public sealed class DocumentCreation(
                     "У дисциплины есть согласованный документ: новый создаётся на его основе («Создать на основе»).", occupant.Id);
         }
 
+        var title = Title(template.Type, facts);
+        if (title.Length > 500)
+            return new(null, DocumentCreationProblem.TitleTooLong, "Сократите название дисциплины в учебном плане.");
+
         var author = await db.Employees.AsNoTracking().Where(e => e.Id == authorId)
             .Select(e => new DocumentAuthor(e.Id, e.NameForDocument, e.Position)).SingleAsync(ct);
         var schema = JsonDocument.Parse(template.Schema).RootElement;
@@ -238,7 +243,7 @@ public sealed class DocumentCreation(
             AuthorId = author.Id,
             DisciplineId = disciplineId,
             BasedOnDocumentId = basis?.Id,
-            Title = Title(template.Type, facts),
+            Title = title,
             Payload = payload.ToJsonString(Json),
             CreatedAt = now
         };

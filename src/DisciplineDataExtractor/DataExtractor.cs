@@ -11,6 +11,13 @@ namespace DisciplineDataExtractor;
 /// </summary>
 public sealed class DataExtractor
 {
+    /// <summary>Проверка календарной даты перед запуском импорта. Ошибки открытия файла журналируются при разборе.</summary>
+    public static int? InvalidFgosDateRow(SourceFile file)
+    {
+        var log = new IssueLog();
+        return Safe(file, log, () => PlanReader.InvalidFgosDateRow(file), null);
+    }
+
     public ExtractionResult Extract(ExtractionInput input)
     {
         var log = new IssueLog();
@@ -57,6 +64,7 @@ public sealed class DataExtractor
     {
         try
         {
+            OfficeArchive.Check(file.Content);
             return read();
         }
         catch (Exception e)

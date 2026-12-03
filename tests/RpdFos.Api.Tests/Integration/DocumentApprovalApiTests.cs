@@ -329,7 +329,9 @@ public class DocumentApprovalApiTests(DatabaseFixture app)
         var interrupted = Assert.Single(await InterruptedAsync(head, created));
         Assert.StartsWith($"Круг согласования прерван: {created.Document.Title}. Согласующий: {umuRecord.ShortName}", interrupted.Text);
         Assert.EndsWith("Комментарий: Нет литературы.", interrupted.Text);
-        Assert.Equal(created.Document.Id, interrupted.DocumentId);
+        Assert.Null(interrupted.DocumentId);
+        Assert.Equal(HttpStatusCode.Forbidden, (await head.GetAsync($"/api/documents/{created.Document.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await umu.GetAsync($"/api/documents/{created.Document.Id}")).StatusCode);
         Assert.All(await FeedAsync(head, created, NotificationEvents.AwaitingMark), n => Assert.NotNull(n.ReadAt));
         // Вернувшему о его же действии не сообщается; методисту говорит «возвращён с согласования».
         Assert.Empty(await InterruptedAsync(umu, created));
@@ -338,6 +340,7 @@ public class DocumentApprovalApiTests(DatabaseFixture app)
         // Новый круг: ждавший снова получает «ждёт вашего согласования», уже непрочитанное.
         await ExpectAsync(methodist.PostAsJsonAsync(Url(created, "accept"), new DocumentVersionRequest(version)), DocumentStatuses.Approval);
         Assert.Single(await FeedAsync(head, created, NotificationEvents.AwaitingMark), n => n.ReadAt is null);
+        Assert.Equal(HttpStatusCode.OK, (await head.GetAsync($"/api/documents/{created.Document.Id}")).StatusCode);
     }
 
     /// <summary>
@@ -366,8 +369,21 @@ public class DocumentApprovalApiTests(DatabaseFixture app)
         Assert.Empty((await DetailsAsync(methodist2, all)).AcceptUnassigned!);
     }
 
-    private static async Task<List<NotificationItem>> InterruptedAsync(HttpClient client, DocumentDetails document) =>
-        await FeedAsync(client, document, NotificationEvents.ApprovalInterrupted);
+    private async Task<List<NotificationItem>> InterruptedAsync(HttpClient client, DocumentDetails document)
+    {
+        var feed = (await client.GetFromJsonAsync<List<NotificationItem>>($"/api/notifications?limit={NotificationsModule.MaxLimit}"))!
+            .Where(n => n.EventType == NotificationEvents.ApprovalInterrupted).ToList();
+        if (feed.Count == 0) return [];
+        HashSet<Guid> ids = [];
+        await app.WithDbAsync(async db =>
+        {
+            var feedIds = feed.Select(n => n.Id).ToList();
+            var payloads = await db.Notifications.Where(n => feedIds.Contains(n.Id)).Select(n => new { n.Id, n.Payload }).ToListAsync();
+            ids = payloads.Where(n => JsonNode.Parse(n.Payload)?["document_id"]?.GetValue<Guid>() == document.Document.Id)
+                .Select(n => n.Id).ToHashSet();
+        });
+        return feed.Where(n => ids.Contains(n.Id)).ToList();
+    }
 
     private static async Task<List<NotificationItem>> FeedAsync(HttpClient client, DocumentDetails document, string eventType) =>
         (await client.GetFromJsonAsync<List<NotificationItem>>($"/api/notifications?limit={NotificationsModule.MaxLimit}"))!

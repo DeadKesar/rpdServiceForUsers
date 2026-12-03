@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json.Nodes;
+using ClosedXML.Excel;
 using Microsoft.EntityFrameworkCore;
 using RpdFos.Api.Features.Imports;
 using RpdFos.Core.Data.Entities;
@@ -23,7 +24,9 @@ public class ImportsApiTests(DatabaseFixture app)
     {
         var (client, actor) = await DocumentData.UserAsync(app, AppRoles.Methodist);
 
-        var response = await client.PostAsync("/api/imports", Form(ImportFiles.Read()));
+        var files = ImportFiles.Read();
+        files[0] = ($"C:\\fakepath\\{files[0].Name}", files[0].Content);
+        var response = await client.PostAsync("/api/imports", Form(files));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var accepted = (await response.Content.ReadFromJsonAsync<ImportAccepted>())!;
@@ -93,6 +96,53 @@ public class ImportsApiTests(DatabaseFixture app)
         var response = await (await MethodistClientAsync()).PostAsync("/api/imports", Form(ImportFiles.Read().Take(2).ToList()));
 
         await AssertRejectedAsync(response, "matrix");
+    }
+
+    [Fact]
+    public async Task Invalid_multipart_is_422()
+    {
+        using var content = new StringContent("обрыв");
+        content.Headers.ContentType = new MediaTypeHeaderValue("multipart/form-data");
+        var response = await (await MethodistClientAsync()).PostAsync("/api/imports", content);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Request_over_35_mib_is_413()
+    {
+        using var content = new ByteArrayContent([]);
+        content.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=sample");
+        content.Headers.ContentLength = 35L * 1024 * 1024 + 1;
+        var response = await (await MethodistClientAsync()).PostAsync("/api/imports", content);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Office_extension_without_zip_signature_is_422()
+    {
+        var files = ImportFiles.Read();
+        files[0] = ("plan.xlsx", "Текст"u8.ToArray());
+        await AssertRejectedAsync(await (await MethodistClientAsync()).PostAsync("/api/imports", Form(files)), "plan");
+    }
+
+    [Fact]
+    public async Task Invalid_fgos_date_is_422_before_enqueueing_import()
+    {
+        var files = ImportFiles.Read();
+        using var workbook = new XLWorkbook();
+        var title = workbook.AddWorksheet("Титул");
+        title.Cell("A4").Value = "Образовательный стандарт";
+        title.Cell("B4").Value = "Приказ № 123 от 31.02.2026";
+        using var buffer = new MemoryStream();
+        workbook.SaveAs(buffer);
+        files[0] = ("plan.xlsx", buffer.ToArray());
+
+        var response = await (await MethodistClientAsync()).PostAsync("/api/imports", Form(files));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Mvc.ValidationProblemDetails>();
+        Assert.Contains("лист «Титул», строка 4", Assert.Single(problem!.Errors["plan"]));
+        Assert.Null(response.Headers.Location);
     }
 
     // ---------- Помощники ----------

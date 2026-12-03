@@ -159,9 +159,6 @@ public sealed partial class RichTextSanitizer
     /// </summary>
     private static string Images(string html, Func<Guid, bool>? keep)
     {
-        if (!html.Contains("<img", StringComparison.OrdinalIgnoreCase) && !html.Contains("width=", StringComparison.OrdinalIgnoreCase) &&
-            !html.Contains("height=", StringComparison.OrdinalIgnoreCase))
-            return html;
         var body = new HtmlParser().ParseDocument("").Body!;
         body.InnerHtml = html;
 

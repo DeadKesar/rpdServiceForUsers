@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -100,6 +101,65 @@ public class TemplatesApiTests(DatabaseFixture app)
 
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
         Assert.Equal(TemplateStatuses.Empty, (await GetAsync(client, created.Template.Id)).Template.Status);
+    }
+
+    [Fact]
+    public async Task Upload_rejects_a_template_archive_over_the_entry_limit()
+    {
+        var (client, plan) = await MethodistWithPlanAsync();
+        var created = await CreateAsync(client, DocumentTypeRegistry.Rpd, plan.Id);
+        using var buffer = new MemoryStream();
+        const string filename = DocxBookmarksTests.Rpd;
+        buffer.Write(DocxBookmarksTests.Template(filename));
+        buffer.Position = 0;
+        using (var archive = new ZipArchive(buffer, ZipArchiveMode.Update, leaveOpen: true))
+            for (var i = archive.Entries.Count; i <= DisciplineDataExtractor.OfficeArchive.MaxEntries; i++)
+                archive.CreateEntry($"extras/{i}.txt");
+
+        var response = await client.PostAsync($"/api/templates/{created.Template.Id}/print-template",
+            Form(buffer.ToArray(), filename, created.Template.Version));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Equal(TemplateStatuses.Empty, (await GetAsync(client, created.Template.Id)).Template.Status);
+    }
+
+    [Fact]
+    public async Task Teacher_and_approver_see_only_published_templates()
+    {
+        var (methodist, plan) = await MethodistWithPlanAsync();
+        var archived = await PublishedAsync(methodist, plan.Id);
+        var draft = await RevisionAsync(archived);
+        var published = await PostAsync(methodist, $"/api/templates/{draft.Template.Id}/publish", draft.Template.Version);
+        var nextDraft = await RevisionAsync(published);
+
+        foreach (var role in new[] { AppRoles.Teacher, AppRoles.Approver })
+        {
+            var client = app.CreateClientFor(role);
+            var list = await client.GetFromJsonAsync<List<TemplateItem>>($"/api/templates?planId={plan.Id}");
+            Assert.Equal(published.Template.Id, Assert.Single(list!).Id);
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync($"/api/templates/{published.Template.Id}")).StatusCode);
+            foreach (var hidden in new[] { archived.Template.Id, nextDraft.Template.Id })
+                Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"/api/templates/{hidden}")).StatusCode);
+        }
+
+        async Task<TemplateDetails> RevisionAsync(TemplateDetails basis)
+        {
+            var response = await methodist.PostAsJsonAsync($"/api/templates/{basis.Template.Id}/revisions",
+                new TemplateVersionRequest(basis.Template.Version));
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return (await response.Content.ReadFromJsonAsync<TemplateDetails>())!;
+        }
+    }
+
+    [Fact]
+    public async Task Defaults_request_without_defaults_is_422()
+    {
+        var (client, plan) = await MethodistWithPlanAsync();
+        var created = await CreateAsync(client, DocumentTypeRegistry.Rpd, plan.Id);
+
+        var response = await client.PutAsJsonAsync($"/api/templates/{created.Template.Id}/defaults", new { created.Template.Version });
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
     }
 
     [Fact]

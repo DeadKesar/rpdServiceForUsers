@@ -31,7 +31,7 @@ internal sealed partial class PlanReader(SourceFile file, IssueLog log)
     private static int SemesterNumber(Match header) =>
         header.Groups["n"].Value is var n && int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
             ? number
-            : TextRules.SemesterOf(n[0])!.Value;
+            : n.Length == 1 ? TextRules.SemesterOf(n[0]) ?? 0 : 0;
 
     [GeneratedRegex(@"^Курс\s*\d+$", RegexOptions.IgnoreCase)]
     private static partial Regex CourseSheet();
@@ -43,6 +43,14 @@ internal sealed partial class PlanReader(SourceFile file, IssueLog log)
     private static partial Regex Date();
 
     private string F => file.FileName;
+
+    public static int? InvalidFgosDateRow(SourceFile file)
+    {
+        using var workbook = new XLWorkbook(new MemoryStream(file.Content));
+        return workbook.TryGetWorksheet(TitleSheet, out var sheet)
+            ? ReadFgos(sheet.CellsUsed()).InvalidDateRow
+            : null;
+    }
 
     public (CurriculumPlanInfo Plan, IReadOnlyList<Discipline> Disciplines) Read()
     {
@@ -113,15 +121,9 @@ internal sealed partial class PlanReader(SourceFile file, IssueLog log)
             int.TryParse(ExcelCells.Text(yv), out var parsed) && parsed is >= 1990 and <= 2100)
             year = parsed;
 
-        FgosInfo? fgos = null;
-        if (Find("образовательный стандарт") is { } s && ExcelCells.RightOf(s) is { } sv)
-        {
-            var order = ExcelCells.Text(sv);
-            var number = OrderNumber().Match(order);
-            var date = Date().Match(order);
-            fgos = new FgosInfo(order, number.Success ? number.Groups["n"].Value : null,
-                date.Success ? DateOnly.ParseExact(date.Value, "dd.MM.yyyy", CultureInfo.InvariantCulture) : null);
-        }
+        var (fgos, invalidDateRow) = ReadFgos(cells);
+        if (invalidDateRow is int row)
+            log.Error(F, TitleSheet, row, "Некорректная дата утверждения ФГОС");
 
         var department = Find("кафедра:") is { } d ? NullIfEmpty(ValueOf(d)) : null;
 
@@ -142,6 +144,19 @@ internal sealed partial class PlanReader(SourceFile file, IssueLog log)
         if (department is null) log.Warning(F, TitleSheet, null, "Не найдена выпускающая кафедра");
 
         return new CurriculumPlanInfo(code, name, profile, level, form, year, institute, department, fgos, departments);
+    }
+
+    private static (FgosInfo? Fgos, int? InvalidDateRow) ReadFgos(IEnumerable<IXLCell> cells)
+    {
+        var label = cells.FirstOrDefault(c => ExcelCells.Text(c).Contains("образовательный стандарт", StringComparison.OrdinalIgnoreCase));
+        if (label is null || ExcelCells.RightOf(label) is not { } value) return (null, null);
+
+        var order = ExcelCells.Text(value);
+        var number = OrderNumber().Match(order);
+        var date = Date().Match(order);
+        var valid = DateOnly.TryParseExact(date.Value, "dd.MM.yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed);
+        var fgos = new FgosInfo(order, number.Success ? number.Groups["n"].Value : null, valid ? parsed : null);
+        return (fgos, date.Success && !valid ? value.Address.RowNumber : null);
     }
 
     private static EducationLevel LevelOf(string text)
@@ -398,7 +413,7 @@ internal sealed partial class PlanReader(SourceFile file, IssueLog log)
                 var top = topGroups.FirstOrDefault(g => first >= g.First && first <= g.Last);
                 last = Math.Min(next, top == default ? next : top.Last);
             }
-            spans.Add((first, last, headers[i].Semester));
+            if (headers[i].Semester > 0) spans.Add((first, last, headers[i].Semester));
         }
         return spans;
     }
@@ -456,12 +471,14 @@ internal sealed partial class PlanReader(SourceFile file, IssueLog log)
         var columns = new List<(int Semester, Dictionary<string, int> Map)>();
         foreach (var (first, last, cell) in semesters)
         {
+            var semester = SemesterNumber(SemesterHeader().Match(cell.GetString()));
+            if (semester <= 0) continue;
             var group = hoursGroups.FirstOrDefault(g => g.First >= first && g.First <= last);
             if (group.Cell is null) continue;
             var map = new Dictionary<string, int>();
             foreach (var c in kinds.CellsUsed().Where(c => c.Address.ColumnNumber >= group.First && c.Address.ColumnNumber <= Math.Min(group.Last, last)))
                 map.TryAdd(TextRules.HeaderKey(c.GetString()), c.Address.ColumnNumber);
-            columns.Add((SemesterNumber(SemesterHeader().Match(cell.GetString())), map));
+            columns.Add((semester, map));
         }
         if (columns.Count == 0)
         {
@@ -472,7 +489,11 @@ internal sealed partial class PlanReader(SourceFile file, IssueLog log)
         // Лист «Курс N» содержит строки всех курсов подряд (в первой колонке — номер курса строки), а «Семестр …»
         // в шапке — семестры курса N: значения строк других курсов относятся к их семестрам. Берутся только строки
         // курса N; строки без номера курса — тоже (выгрузка без этой колонки).
-        var course = int.Parse(Regex.Match(ws.Name, @"\d+").Value, CultureInfo.InvariantCulture);
+        if (!int.TryParse(Regex.Match(ws.Name, @"\d+").Value, CultureInfo.InvariantCulture, out var course))
+        {
+            log.Error(F, ws.Name, null, "Некорректный номер курса в названии листа");
+            return;
+        }
         foreach (var row in ws.RowsUsed().Where(r => r.RowNumber() > h + 2))
         {
             var code = ExcelCells.Text(row.Cell(index));

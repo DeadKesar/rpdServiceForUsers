@@ -42,10 +42,13 @@ internal static class WordTables
     public static IReadOnlyList<TableCell?> GridCells(TableRow row)
     {
         var result = new List<TableCell?>();
+        const int maxColumns = 63; // Предел таблицы Word сохраняет ограниченной сетку для объединённых ячеек.
         foreach (var cell in row.Elements<TableCell>())
         {
-            result.Add(cell);
             var span = cell.TableCellProperties?.GridSpan?.Val?.Value ?? 1;
+            if (span < 1 || span > maxColumns - result.Count)
+                throw new InvalidDataException($"Некорректное объединение ячеек: в таблице Word допустимо до {maxColumns} столбцов.");
+            result.Add(cell);
             for (var i = 1; i < span; i++) result.Add(null);
         }
         return result;

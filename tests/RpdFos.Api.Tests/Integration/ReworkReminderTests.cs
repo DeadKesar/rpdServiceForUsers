@@ -103,7 +103,7 @@ public class ReworkReminderTests(DatabaseFixture app)
         Assert.Contains(c.ReviewerRecord.Id, overdue.Select(r => r.RecipientId));
         Assert.All(overdue, r =>
         {
-            Assert.Equal((id, At(14)), (r.DocumentId, r.CreatedAt));
+            Assert.Equal((r.RecipientId == head.Id ? (Guid?)null : id, At(14)), (r.DocumentId, r.CreatedAt));
             Assert.StartsWith($"На доработке больше 14 дней: {c.Created.Document.Title}. ", r.Text);
             Assert.Contains($"Автор: {c.AuthorRecord.ShortName}", r.Text);
             Assert.EndsWith($"На доработке с {Local(At(0))}.", r.Text);
@@ -217,13 +217,14 @@ public class ReworkReminderTests(DatabaseFixture app)
         // Заведующий получает оба уведомления по одному разу; ссылка — только на документ, который он откроет.
         var outsiderNote = Assert.Single(await RemindersAsync(outsider.Created.Document.Id), r => r.RecipientId == head.Id);
         var memberNote = Assert.Single(await RemindersAsync(member.Created.Document.Id), r => r.RecipientId == head.Id);
-        Assert.Equal((null, member.Created.Document.Id), (outsiderNote.DocumentId, memberNote.DocumentId));
+        Assert.Null(outsiderNote.DocumentId);
+        Assert.Null(memberNote.DocumentId);
         Assert.Equal(outsider.Created.Document.Id, outsiderNote.Payload.GetProperty("document_id").GetGuid());
         Assert.StartsWith($"На доработке больше 14 дней: {outsider.Created.Document.Title}. ", outsiderNote.Text);
 
-        // Ссылка есть там, где API документ покажет, и нет там, где ответил бы 403.
+        // Сохранённая строка из прежнего круга не открывает документ на доработке.
         Assert.Equal(HttpStatusCode.Forbidden, (await headClient.GetAsync($"/api/documents/{outsider.Created.Document.Id}")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await headClient.GetAsync($"/api/documents/{member.Created.Document.Id}")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await headClient.GetAsync($"/api/documents/{member.Created.Document.Id}")).StatusCode);
 
         // Методисту ссылка — на оба документа: он видит любой.
         foreach (var d in new[] { outsider, member })
@@ -387,7 +388,7 @@ public class ReworkReminderTests(DatabaseFixture app)
         Assert.Equal(recipients.Distinct().Order(), overdue.Select(r => r.RecipientId).Order());
     }
 
-    // Строка согласования заведующего в документе: он участник и открывает его (как после прежнего круга согласования).
+    // Строка согласования заведующего осталась от прежнего круга.
     private Task AddSeatAsync(Guid documentId, Guid signatoryId) => app.WithDbAsync(async db =>
     {
         db.DocumentSignatures.Add(new DocumentSignature

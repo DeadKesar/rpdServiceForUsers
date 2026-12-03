@@ -46,6 +46,14 @@ public class AuditJournalApiTests(DatabaseFixture app)
     }
 
     [Fact]
+    public async Task Calendar_boundaries_in_audit_filter_are_422()
+    {
+        using var client = app.CreateClientFor(AppRoles.Admin);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.GetAsync(Url(from: "0001-01-01"))).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await client.GetAsync(Url(to: "9999-12-31"))).StatusCode);
+    }
+
+    [Fact]
     public async Task Filters_by_user_period_and_event_type_work_alone_and_together()
     {
         var (_, first) = await AccountAsync(app, AppRoles.Methodist);

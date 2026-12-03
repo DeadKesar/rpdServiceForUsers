@@ -24,6 +24,19 @@ public class DirectoryAdminApiTests(DatabaseFixture app)
     private const string Records = "/api/admin/directory/records";
 
     [Fact]
+    public async Task Employee_text_exceeding_database_limits_is_422()
+    {
+        var (admin, _) = await DocumentData.UserAsync(app, AppRoles.Admin);
+        var record = Request(new string('А', 256), null, null, null);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await admin.PostAsJsonAsync(Records, record)).StatusCode);
+        record = Request("Новый Н. Н.", null, null, null) with { AcademicDegree = new string('А', 101) };
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await admin.PostAsJsonAsync(Records, record)).StatusCode);
+
+        var account = new CreateUserRequest($"long-name-{Guid.NewGuid():N}@example.test", new string('А', 256), null, [AppRoles.Teacher]);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await admin.PostAsJsonAsync("/api/admin/users", account)).StatusCode);
+    }
+
+    [Fact]
     public async Task Rules_official_designation_seat_and_org_structure()
     {
         var (admin, _) = await DocumentData.UserAsync(app, AppRoles.Admin);

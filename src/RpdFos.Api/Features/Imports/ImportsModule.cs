@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using Carter;
+using DisciplineDataExtractor;
 using Hangfire;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using RpdFos.Api.Infrastructure;
 using RpdFos.Core.Data;
@@ -17,6 +19,8 @@ namespace RpdFos.Api.Features.Imports;
 /// </summary>
 public class ImportsModule : ICarterModule
 {
+    private const long MaxRequestBytes = 35L * 1024 * 1024;
+
     /// <summary>Поля формы: имя, тип файла в uploaded_files, расширение, обязательность.</summary>
     private static readonly (string Field, string Type, string Extension, bool Required, string Title)[] Slots =
     [
@@ -31,6 +35,7 @@ public class ImportsModule : ICarterModule
 
         g.MapPost("/", Upload)
             .Accepts<IFormFileCollection>("multipart/form-data")
+            .WithMetadata(new RequestSizeLimitAttribute(MaxRequestBytes))
             .Produces<ImportAccepted>(StatusCodes.Status202Accepted);
         g.MapGet("/{id:guid}", Get);
         g.MapGet("/", List);
@@ -90,14 +95,13 @@ public class ImportsModule : ICarterModule
             return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Нет записи в справочнике сотрудников",
                 detail: "Учётная запись не связана со справочником сотрудников — обратитесь к администратору.");
 
-        if (!request.HasFormContentType)
-            return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Ожидается multipart/form-data");
-        var form = await request.ReadFormAsync(ct);
+        var (form, refusal) = await UploadForm.ReadAsync(request, ct, MaxRequestBytes);
+        if (refusal is not null) return refusal;
         var maxBytes = config.GetValue("Imports:MaxFileBytes", 10L * 1024 * 1024);
 
         // Проверка: обязательные файлы, расширение, размер, один и тот же файл в двух полях.
         var errors = new Dictionary<string, string[]>();
-        var files = new List<(string Field, string Type, IFormFile File, byte[] Content, string Checksum)>();
+        var files = new List<(string Field, string Type, string Name, string MimeType, byte[] Content, string Checksum)>();
         foreach (var slot in Slots)
         {
             var file = form.Files.GetFile(slot.Field);
@@ -106,8 +110,11 @@ public class ImportsModule : ICarterModule
                 if (slot.Required) errors[slot.Field] = [$"{slot.Title}: файл не выбран."];
                 continue;
             }
-            if (!string.Equals(Path.GetExtension(file.FileName), slot.Extension, StringComparison.OrdinalIgnoreCase))
-                errors[slot.Field] = [$"{slot.Title}: нужен файл {slot.Extension}, загружен «{file.FileName}»."];
+            var name = UploadForm.FileName(file);
+            if (!UploadForm.HasValidMetadata(file, name))
+                errors[slot.Field] = [$"{slot.Title}: недопустимое имя или тип файла."];
+            else if (!string.Equals(Path.GetExtension(name), slot.Extension, StringComparison.OrdinalIgnoreCase))
+                errors[slot.Field] = [$"{slot.Title}: нужен файл {slot.Extension}, загружен «{name}»."];
             else if (file.Length == 0 || file.Length > maxBytes)
                 errors[slot.Field] = [$"{slot.Title}: размер {file.Length} байт, допустимо от 1 до {maxBytes}."];
             else
@@ -116,12 +123,21 @@ public class ImportsModule : ICarterModule
                 using var buffer = new MemoryStream();
                 await stream.CopyToAsync(buffer, ct);
                 var content = buffer.ToArray();
-                files.Add((slot.Field, slot.Type, file, content, Convert.ToHexStringLower(SHA256.HashData(content))));
+                if (!OfficeArchive.HasSignature(content))
+                    errors[slot.Field] = [$"{slot.Title}: у файла нет сигнатуры ZIP."];
+                else
+                    files.Add((slot.Field, slot.Type, name, file.ContentType, content, Convert.ToHexStringLower(SHA256.HashData(content))));
             }
         }
         foreach (var duplicate in files.GroupBy(f => f.Checksum).Where(g => g.Count() > 1))
             foreach (var f in duplicate)
                 errors[f.Field] = [$"Один и тот же файл загружен в поля {string.Join(", ", duplicate.Select(x => $"«{Slots.Single(s => s.Field == x.Field).Title}»"))}."];
+        if (errors.Count == 0)
+        {
+            var plan = files.Single(f => f.Field == "plan");
+            if (DataExtractor.InvalidFgosDateRow(new SourceFile(plan.Name, plan.Content)) is int row)
+                errors["plan"] = [$"«{plan.Name}», лист «Титул», строка {row}: некорректная дата утверждения ФГОС."];
+        }
         if (errors.Count > 0)
             return Results.ValidationProblem(errors, statusCode: StatusCodes.Status422UnprocessableEntity,
                 title: "Файлы не приняты");
@@ -141,8 +157,8 @@ public class ImportsModule : ICarterModule
             }
             var uploaded = new UploadedFile
             {
-                UploadedBy = startedBy.Value, FileType = f.Type, OriginalName = Path.GetFileName(f.File.FileName),
-                Content = f.Content, MimeType = f.File.ContentType, SizeBytes = f.Content.Length,
+                UploadedBy = startedBy.Value, FileType = f.Type, OriginalName = f.Name,
+                Content = f.Content, MimeType = f.MimeType, SizeBytes = f.Content.Length,
                 Checksum = f.Checksum, UploadedAt = now
             };
             db.UploadedFiles.Add(uploaded);
@@ -156,7 +172,7 @@ public class ImportsModule : ICarterModule
             StartedAt = now
         };
         db.ParserRuns.Add(run);
-        db.AuditLog.Add(AuditLogEntry.ForImport(run.Id, files.Select(f => f.File.FileName), startedBy.Value, now));
+        db.AuditLog.Add(AuditLogEntry.ForImport(run.Id, files.Select(f => f.Name), startedBy.Value, now));
         await db.SaveChangesAsync(ct);
 
         jobs.Enqueue<ImportJob>(JobQueues.Parsing, job => job.RunAsync(run.Id, CancellationToken.None));

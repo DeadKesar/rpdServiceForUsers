@@ -81,4 +81,32 @@ public class AuthSeedTests(DatabaseFixture app)
             if (level >= LogLevel.Warning) Warnings.Add(formatter(state, error));
         }
     }
+
+    [Fact]
+    public async Task Account_link_warning_contains_the_reason_without_the_email()
+    {
+        await using var scope = app.Services.CreateAsyncScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
+        var email = $"seed-conflict-{Guid.NewGuid():N}@example.test";
+        var account = new AppUser { UserName = email, Email = email, FullName = "Засев Проверка" };
+        Assert.True((await users.CreateAsync(account)).Succeeded);
+        await app.WithDbAsync(async db =>
+        {
+            db.Employees.Add(new Employee
+            {
+                Email = email, ShortName = "Проверка П. П.", NameForDocument = "П. П. Проверка", CanLogin = false
+            });
+            await db.SaveChangesAsync();
+        });
+        var logger = new WarningLogger();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Auth:PublicUrl"] = "https://localhost"
+        }).Build();
+
+        await AuthSeed.RunAsync(scope.ServiceProvider, config, logger);
+
+        Assert.Contains(logger.Warnings, message => message.Contains(nameof(DirectoryLinkProblem.EmailTaken)));
+        Assert.DoesNotContain(logger.Warnings, message => message.Contains(email, StringComparison.OrdinalIgnoreCase));
+    }
 }

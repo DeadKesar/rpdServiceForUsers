@@ -11,6 +11,10 @@ public class RichTextImageSanitizerTests
     private static readonly string Own = $"/api/images/{Id}";
 
     [Fact]
+    public void Image_attributes_are_removed_from_text_without_images() =>
+        Assert.Equal("<p>Текст</p>", Sanitizer.Sanitize("<p src=\"value\" alt=\"описание\">Текст</p>"));
+
+    [Fact]
     public void Own_image_is_kept_with_size_and_description()
     {
         var html = $"<p>Схема цепи:</p><p><img src=\"{Own}\" width=\"320\" height=\"180\" alt=\"Схема\"></p>";

@@ -13,6 +13,9 @@ namespace RpdFos.Core.Documents;
 /// </summary>
 public static class DocumentVisibility
 {
+    public static bool AllowsSignatory(Document document) =>
+        document.Status is DocumentStatuses.Approval or DocumentStatuses.Approved or DocumentStatuses.Archived;
+
     /// <param name="roles">Роли действующей учётной записи сотрудника (<c>DirectoryAccounts.RolesOfActiveAsync</c>).</param>
     /// <param name="links">
     /// Связи документов обязательны (этап 8, A4): автор РПД читает ФОС по ней, автор ФОС — РПД, и любое место, считающее доступ
@@ -22,7 +25,7 @@ public static class DocumentVisibility
         DocumentApproval approval, DisciplineAssignments assignments, LinkedDocuments links, Document document, Guid employeeId,
         IReadOnlyList<string> roles, CancellationToken ct = default) =>
         document.AuthorId == employeeId || roles.Contains(AppRoles.Methodist) || roles.Contains(AppRoles.Admin)
-        || roles.Contains(AppRoles.Approver) && await approval.HasSeatAsync(document.Id, employeeId, ct)
+        || AllowsSignatory(document) && roles.Contains(AppRoles.Approver) && await approval.HasSeatAsync(document.Id, employeeId, ct)
         || await assignments.IsAssignedAsync(document.DisciplineId, employeeId, ct)
         || await links.IsLinkedAuthorAsync(document, employeeId, ct);
 }

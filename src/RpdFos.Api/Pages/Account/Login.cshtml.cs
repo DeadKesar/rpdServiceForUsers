@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
+using OpenIddict.Abstractions;
 using RpdFos.Core.Data.Entities;
 
 namespace RpdFos.Api.Pages.Account;
@@ -11,7 +12,7 @@ namespace RpdFos.Api.Pages.Account;
 /// после входа он возвращается по ReturnUrl к выдаче кода авторизации.
 /// Регистрации нет: учётные записи создаёт Администратор.
 /// </summary>
-public class LoginModel(SignInManager<AppUser> signIn, UserManager<AppUser> users) : PageModel
+public class LoginModel(SignInManager<AppUser> signIn, UserManager<AppUser> users, IOpenIddictTokenManager tokens) : PageModel
 {
     [BindProperty, Required(ErrorMessage = "Введите email")]
     public string Email { get; set; } = "";
@@ -29,30 +30,33 @@ public class LoginModel(SignInManager<AppUser> signIn, UserManager<AppUser> user
         if (!ModelState.IsValid)
             return Page();
 
-        // Пароль, заданный администратором, надо сменить (этап 8, A7). Сеанс входа до смены не открываем: пароль
-        // проверяется без cookie, и только верный ведёт на страницу смены. Неверный — обычная ошибка входа, со счётом попыток.
-        if (await users.FindByEmailAsync(Email) is { MustChangePassword: true } temporary)
+        // Имя пользователя совпадает с email. Временный пароль проверяется со счётчиком попыток, но без открытия сеанса.
+        if (await users.FindByNameAsync(Email) is not { } user)
         {
-            var check = await signIn.CheckPasswordSignInAsync(temporary, Password, lockoutOnFailure: true);
-            if (check.Succeeded)
-                return RedirectToPage("ChangePassword", new { ReturnUrl, Email });
-            Error = await FailureTextAsync(check);
+            Error = "Неверный email или пароль.";
             return Page();
         }
 
-        // Имя пользователя совпадает с email: так учётные записи создаются при засеве и Администратором.
-        var result = await signIn.PasswordSignInAsync(Email, Password, isPersistent: false, lockoutOnFailure: true);
-        if (result.Succeeded)
-            return LocalRedirect(Url.IsLocalUrl(ReturnUrl) ? ReturnUrl! : "/");
+        var wasLocked = await users.IsLockedOutAsync(user);
+        var result = user.MustChangePassword
+            ? await signIn.CheckPasswordSignInAsync(user, Password, lockoutOnFailure: true)
+            : await signIn.PasswordSignInAsync(user, Password, isPersistent: false, lockoutOnFailure: true);
 
-        Error = await FailureTextAsync(result);
-        return Page();
+        if (!result.Succeeded)
+        {
+            if (result.IsLockedOut && !wasLocked)
+                await tokens.RevokeBySubjectAsync(await users.GetUserIdAsync(user));
+            Error = !result.IsLockedOut ? "Неверный email или пароль."
+                : user.IsDisabled ? "Учётная запись отключена администратором."
+                : "Учётная запись временно заблокирована после нескольких неудачных попыток. Попробуйте позже.";
+            return Page();
+        }
+
+        if (user.MustChangePassword)
+        {
+            TempData[ChangePasswordModel.TemporaryEmailKey] = user.Email;
+            return RedirectToPage("ChangePassword", new { ReturnUrl });
+        }
+        return LocalRedirect(Url.IsLocalUrl(ReturnUrl) ? ReturnUrl! : "/");
     }
-
-    // Отключённая администратором учётная запись — бессрочная блокировка (этап 5.2): сообщение своё.
-    private async Task<string> FailureTextAsync(Microsoft.AspNetCore.Identity.SignInResult result) =>
-        !result.IsLockedOut ? "Неверный email или пароль."
-            : await users.FindByEmailAsync(Email) is { } user && user.IsDisabled
-                ? "Учётная запись отключена администратором."
-                : "Учётная запись временно заблокирована после нескольких неудачных попыток.";
 }

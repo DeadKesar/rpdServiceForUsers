@@ -23,12 +23,14 @@ public sealed partial class HelpPages
 
     /// <summary>Страница руководства или null, если такого руководства в справке нет.</summary>
     public string? Page(string manual) =>
-        HelpMap.Manuals.Contains(manual) ? pages.GetOrAdd(manual, m => new(() => Build(Load(m)))).Value : null;
+        HelpMap.Manuals.Contains(manual) && File.Exists(ManualPath(manual))
+            ? pages.GetOrAdd(manual, m => new(() => Build(Load(m)))).Value
+            : null;
 
     /// <summary>Оглавление справки: все руководства.</summary>
     public string Index() => pages.GetOrAdd("", _ => new(() =>
     {
-        var items = string.Concat(HelpMap.Manuals.Select(m =>
+        var items = string.Concat(HelpMap.Manuals.Where(m => File.Exists(ManualPath(m))).Select(m =>
             $"<li><a href=\"/help/{m}\">{WebUtility.HtmlEncode(Load(m).Title)}</a></li>"));
         return Layout("Справка", $"<main><h1>Справка</h1><ul class=\"manuals\">{items}</ul></main>");
     })).Value;
@@ -41,7 +43,9 @@ public sealed partial class HelpPages
         return File.Exists(path) ? path : null;
     }
 
-    private Manual Load(string manual) => Manual.Load(Path.Combine(Folder, manual + ".md"));
+    private string ManualPath(string manual) => Path.Combine(Folder, manual + ".md");
+
+    private Manual Load(string manual) => Manual.Load(ManualPath(manual));
 
     private static string Build(Manual manual)
     {

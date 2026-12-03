@@ -279,6 +279,7 @@ public class DocumentsModule : ICarterModule
                     DocumentCreationProblem.BaseSamePlan => "Основа из того же плана",
                     DocumentCreationProblem.RpdNotFound => "РПД не найдена",
                     DocumentCreationProblem.RpdOtherDiscipline => "РПД другой дисциплины",
+                    DocumentCreationProblem.TitleTooLong => "Название документа длиннее 500 символов",
                     _ => "Для этой строки плана документ не создаётся"
                 },
                 detail: result.Detail)

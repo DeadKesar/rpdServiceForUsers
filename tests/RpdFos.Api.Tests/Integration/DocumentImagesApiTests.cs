@@ -192,6 +192,66 @@ public class DocumentImagesApiTests(DatabaseFixture app)
     }
 
     [Fact]
+    public async Task Administrator_with_plan_only_scope_cannot_upload_an_image()
+    {
+        var (_, _, document) = await AuthorWithDocumentAsync("Б1.О.10");
+        var (admin, _) = await DocumentData.UserAsync(app, AppRoles.Admin);
+        await app.WithDbAsync(async db =>
+        {
+            var current = await db.Documents.SingleAsync(d => d.Id == document.Document.Id);
+            db.Entry(current).Property(d => d.Status).CurrentValue = DocumentStatuses.UnderReview;
+            await db.SaveChangesAsync();
+        });
+
+        var response = await UploadAsync(admin, document.Document.Id, TestImages.Png(seed: 25));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("Загрузка рисунков недоступна", (await response.Content.ReadFromJsonAsync<ProblemDetails>())!.Title);
+    }
+
+    [Fact]
+    public async Task Missing_section_value_is_422_for_check_and_save()
+    {
+        var (author, _, document) = await AuthorWithDocumentAsync("Б1.О.10");
+        var url = $"/api/documents/{document.Document.Id}/sections/goals_and_objectives";
+        var request = new { document.Document.Version };
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await author.PatchAsJsonAsync(url, request)).StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await author.PostAsJsonAsync(url + "/check", request)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Generated_document_title_over_the_database_limit_is_422()
+    {
+        var (author, _) = await DocumentData.UserAsync(app);
+        var template = await DocumentData.PublishedTemplateAsync(app);
+        var disciplineId = await DocumentData.DisciplineAsync(app, "Б1.О.10");
+        var original = "";
+        await app.WithDbAsync(async db =>
+        {
+            var discipline = await db.Disciplines.SingleAsync(d => d.Id == disciplineId);
+            original = discipline.Name;
+            discipline.Name = new string('А', 500);
+            await db.SaveChangesAsync();
+        });
+        try
+        {
+            var response = await author.PostAsJsonAsync("/api/documents", new CreateDocumentRequest(template.Id, disciplineId));
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+            Assert.Equal("Название документа длиннее 500 символов", (await response.Content.ReadFromJsonAsync<ProblemDetails>())!.Title);
+        }
+        finally
+        {
+            await app.WithDbAsync(async db =>
+            {
+                var discipline = await db.Disciplines.SingleAsync(d => d.Id == disciplineId);
+                discipline.Name = original;
+                await db.SaveChangesAsync();
+            });
+        }
+    }
+
+    [Fact]
     public async Task A_file_that_is_not_an_image_is_not_served_as_one()
     {
         var (client, _, _) = await AuthorWithDocumentAsync("Б1.О.10");

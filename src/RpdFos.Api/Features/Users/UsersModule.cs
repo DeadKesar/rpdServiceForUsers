@@ -2,6 +2,7 @@ using Carter;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using OpenIddict.Abstractions;
 using RpdFos.Api.Features.Directory;
 using RpdFos.Api.Infrastructure;
 using RpdFos.Core.Accounts;
@@ -49,14 +50,17 @@ public class UsersModule : ICarterModule
         g.MapPost("/{id:guid}/invitation", SendInvitation);
         g.MapPut("/{id:guid}/roles", SetRoles);
         g.MapPost("/{id:guid}/deactivate", (Guid id, HttpContext http, UserManager<AppUser> users, AppDbContext db,
-            AccountAudit audit, CancellationToken ct) => SetEnabled(id, false, http, users, db, audit, ct));
+            AccountAudit audit, IOpenIddictTokenManager tokens, CancellationToken ct) => SetEnabled(id, false, http, users, db, audit, tokens, ct));
         g.MapPost("/{id:guid}/activate", (Guid id, HttpContext http, UserManager<AppUser> users, AppDbContext db,
-            AccountAudit audit, CancellationToken ct) => SetEnabled(id, true, http, users, db, audit, ct));
+            AccountAudit audit, IOpenIddictTokenManager tokens, CancellationToken ct) => SetEnabled(id, true, http, users, db, audit, tokens, ct));
 
         g.MapPost("/", async (CreateUserRequest rq, UserManager<AppUser> users, DirectoryAccounts directory,
             HttpContext http, AppDbContext db, AccountAudit audit, CancellationToken ct) =>
         {
             if (RolesProblem(rq.Roles) is { } wrong) return wrong;
+            if (rq.Email is null || rq.Email.Length > 255 || rq.FullName is null || rq.FullName.Length > 255)
+                return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Проверьте email и ФИО",
+                    detail: "Укажите email и ФИО длиной до 255 символов.");
             var newRoles = Ordered(rq.Roles!);
 
             // Учётная запись, роль и запись справочника — вместе или ничего: без commit транзакция откатится,
@@ -114,10 +118,10 @@ public class UsersModule : ICarterModule
 
     /// <summary>
     /// Роли учётной записи меняет администратор (FR-ADM-01): новый набор заменяет прежний. Снять с себя роль
-    /// администратора нельзя. У вошедшего пользователя роли обновятся при следующем входе: они записаны в токене.
+    /// администратора нельзя. При смене ролей прежние токены отзываются.
     /// </summary>
     private static async Task<IResult> SetRoles(Guid id, RolesRequest rq, HttpContext http, UserManager<AppUser> users, AppDbContext db,
-        AccountAudit audit, CancellationToken ct)
+        AccountAudit audit, IOpenIddictTokenManager tokens, CancellationToken ct)
     {
         var user = await users.FindByIdAsync(id.ToString());
         if (user is null) return AccountNotFound();
@@ -136,6 +140,9 @@ public class UsersModule : ICarterModule
         if (!removed.Succeeded) return ValidationProblem(removed);
         var added = await users.AddToRolesAsync(user, wanted.Except(current));
         if (!added.Succeeded) return ValidationProblem(added);
+        var stamped = await users.UpdateSecurityStampAsync(user);
+        if (!stamped.Succeeded) return ValidationProblem(stamped);
+        await tokens.RevokeBySubjectAsync(await users.GetUserIdAsync(user), ct);
         await audit.WriteAsync(http.User, id, AuditEvents.RolesChanged, new { before, after = wanted }, ct);
         await tx.CommitAsync(ct);
         return Results.Ok(wanted);
@@ -177,7 +184,7 @@ public class UsersModule : ICarterModule
     /// создании; счётчик неудачных попыток сбрасывается.
     /// </summary>
     private static async Task<IResult> SetPassword(Guid id, PasswordRequest rq, UserManager<AppUser> users, HttpContext http,
-        AppDbContext db, AccountAudit audit, CancellationToken ct)
+        AppDbContext db, AccountAudit audit, IOpenIddictTokenManager tokens, CancellationToken ct)
     {
         var user = await users.FindByIdAsync(id.ToString());
         if (user is null) return AccountNotFound();
@@ -197,6 +204,7 @@ public class UsersModule : ICarterModule
         user.MustChangePassword = true;
         var updated = await users.UpdateAsync(user);
         if (!updated.Succeeded) return ValidationProblem(updated);
+        await tokens.RevokeBySubjectAsync(await users.GetUserIdAsync(user), ct);
         await audit.WriteAsync(http.User, id, AuditEvents.TemporaryPasswordSet, null, ct);
         await tx.CommitAsync(ct);
         return Results.NoContent();
@@ -207,7 +215,7 @@ public class UsersModule : ICarterModule
     /// прерываются сменой штампа безопасности. Запись справочника сотрудников не меняется. Себя отключить нельзя.
     /// </summary>
     private static async Task<IResult> SetEnabled(Guid id, bool enabled, HttpContext http, UserManager<AppUser> users,
-        AppDbContext db, AccountAudit audit, CancellationToken ct)
+        AppDbContext db, AccountAudit audit, IOpenIddictTokenManager tokens, CancellationToken ct)
     {
         var user = await users.FindByIdAsync(id.ToString());
         if (user is null) return AccountNotFound();
@@ -221,6 +229,7 @@ public class UsersModule : ICarterModule
         if (result.Succeeded)
             result = enabled ? await users.ResetAccessFailedCountAsync(user) : await users.UpdateSecurityStampAsync(user);
         if (!result.Succeeded) return ValidationProblem(result);
+        if (!enabled) await tokens.RevokeBySubjectAsync(await users.GetUserIdAsync(user), ct);
         if (wasEnabled != enabled)
             await audit.WriteAsync(http.User, id, enabled ? AuditEvents.AccountEnabled : AuditEvents.AccountDisabled, null, ct);
         await tx.CommitAsync(ct);

@@ -1,17 +1,20 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenIddict.Abstractions;
+using OpenIddict.Validation.AspNetCore;
 using RpdFos.Api.Features.Profile;
 using RpdFos.Api.Features.Users;
-using RpdFos.Api.Infrastructure;
 using RpdFos.Core.Data.Entities;
 using Xunit;
 using static OpenIddict.Abstractions.OpenIddictConstants;
@@ -28,6 +31,7 @@ public partial class TemporaryPasswordTests(DatabaseFixture app)
 {
     private const string Temporary = "Temp-Passw0rd";
     private const string Chosen = "Chosen-Passw0rd!";
+    private const string ClientId = "rpdfos-test-sessions";
     private const string Callback = "https://localhost/authentication/login-callback";
     private const string Verifier = "0123456789012345678901234567890123456789012";
 
@@ -44,8 +48,14 @@ public partial class TemporaryPasswordTests(DatabaseFixture app)
             return _realCookies ??= app.WithWebHostBuilder(b =>
             {
                 b.UseSetting("Jobs:Enabled", "false");
-                b.ConfigureTestServices(services => services.PostConfigure<CookieAuthenticationOptions>(
-                    IdentityConstants.ApplicationScheme, o => o.ForwardDefault = null));
+                b.ConfigureTestServices(services =>
+                {
+                    services.PostConfigure<CookieAuthenticationOptions>(
+                        IdentityConstants.ApplicationScheme, o => o.ForwardDefault = null);
+                    services.PostConfigure<OpenIddictValidationAspNetCoreOptions>(
+                        OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme, o => o.ForwardDefault = null);
+                    services.Configure<IdentityOptions>(o => o.SignIn.RequireConfirmedEmail = true);
+                });
             });
     }
 
@@ -222,6 +232,8 @@ public partial class TemporaryPasswordTests(DatabaseFixture app)
         var location = response.Headers.Location!.OriginalString;
         Assert.StartsWith("/Account/ChangePassword?", location);
         Assert.Contains("ReturnUrl=", location);
+        Assert.DoesNotContain("Email=", location, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(email, await browser.GetStringAsync(location));
         Assert.False(HasSignInCookie(response), "До смены пароля сеанс входа открываться не должен.");
     }
 
@@ -305,7 +317,7 @@ public partial class TemporaryPasswordTests(DatabaseFixture app)
         // Сеанс до смены пароля пускает: код выдаётся.
         Assert.Contains("code=", (await browser.GetAsync(AuthorizeUrl())).Headers.Location!.OriginalString);
 
-        // Администратор задаёт новый пароль, а сеанс остался открытым (штамп проверяется раз в полчаса).
+        // Администратор задаёт новый пароль между двумя проверками штампа.
         Assert.Equal(HttpStatusCode.NoContent, (await app.CreateClientFor(AppRoles.Admin)
             .PostAsJsonAsync($"/api/admin/users/{id}/password", new PasswordRequest("Admin-Set-Passw0rd"))).StatusCode);
         var response = await browser.GetAsync(AuthorizeUrl());
@@ -314,7 +326,9 @@ public partial class TemporaryPasswordTests(DatabaseFixture app)
         var location = response.Headers.Location!.OriginalString;
         Assert.StartsWith("/Account/ChangePassword?", location);
         Assert.Contains("ReturnUrl=" + Uri.EscapeDataString("/connect/authorize?"), location);
-        Assert.Contains("Email=" + Uri.EscapeDataString(email), location);
+        Assert.DoesNotContain("Email=", location, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Uri.EscapeDataString(email), location);
+        Assert.Contains(email, await browser.GetStringAsync(location));
         // Сеанс закрыт: следующий запрос без смены пароля снова приходит на страницу входа или смены, а не выдаёт код.
         var again = await browser.GetAsync(AuthorizeUrl());
         Assert.DoesNotContain("code=", again.Headers.Location!.OriginalString);
@@ -338,6 +352,138 @@ public partial class TemporaryPasswordTests(DatabaseFixture app)
     }
 
     [Fact]
+    public async Task Change_page_requires_a_temporary_password_even_if_the_regular_password_is_correct()
+    {
+        var (email, id) = await NewAccountAsync();
+        await ClearMustChangeAsync(id);
+        var response = await SubmitAsync(Browser(), "/Account/ChangePassword", new()
+        {
+            ["Email"] = email, ["CurrentPassword"] = Temporary, ["NewPassword"] = Chosen, ["Confirm"] = Chosen
+        });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("Неверный email или временный пароль.", await HtmlAsync(response));
+        Assert.True(await CanLogInAsync(email, Temporary));
+        Assert.False(HasSignInCookie(response));
+    }
+
+    [Theory]
+    [InlineData("inactive")]
+    [InlineData("unconfirmed")]
+    [InlineData("locked")]
+    public async Task Authorize_rechecks_the_account_and_employee_before_issuing_a_code(string change)
+    {
+        await EnsureClientAsync();
+        var (email, id) = await NewAccountAsync();
+        await ClearMustChangeAsync(id);
+        using var browser = Browser();
+        await SubmitAsync(browser, "/Account/Login", new() { ["Email"] = email, ["Password"] = Temporary });
+        Assert.Contains("code=", (await browser.GetAsync(AuthorizeUrl())).Headers.Location!.OriginalString);
+
+        if (change == "inactive")
+            await app.WithDbAsync(async db =>
+            {
+                var employee = await db.Employees.SingleAsync(e => e.IdentitySubject == id.ToString());
+                employee.IsActive = false;
+                await db.SaveChangesAsync();
+            });
+        else
+            Assert.True((await WithUsersAsync(async users =>
+            {
+                var user = (await users.FindByIdAsync(id.ToString()))!;
+                if (change == "locked")
+                    return await users.SetLockoutEndDateAsync(user, DateTimeOffset.UtcNow.AddMinutes(5));
+                user.EmailConfirmed = false;
+                return await users.UpdateAsync(user);
+            })).Succeeded);
+
+        var response = await browser.GetAsync(AuthorizeUrl("&prompt=none"));
+
+        Assert.Contains("error=login_required", response.Headers.Location!.OriginalString);
+    }
+
+    [Theory]
+    [InlineData("roles")]
+    [InlineData("password")]
+    [InlineData("reset")]
+    [InlineData("temporary")]
+    [InlineData("disable")]
+    [InlineData("lockout")]
+    public async Task Changing_account_security_revokes_existing_tokens_for_that_subject(string change)
+    {
+        await EnsureClientAsync();
+        var (email, id) = await NewAccountAsync();
+        var (otherEmail, otherId) = await NewAccountAsync();
+        await ClearMustChangeAsync(id);
+        await ClearMustChangeAsync(otherId);
+        using var client = Browser();
+        using var other = Browser();
+        var refresh = await SignInForApiAsync(client, email);
+        await SignInForApiAsync(other, otherEmail);
+        using var admin = app.CreateClientFor(AppRoles.Admin);
+
+        switch (change)
+        {
+            case "roles":
+                (await admin.PutAsJsonAsync($"/api/admin/users/{id}/roles", new RolesRequest([AppRoles.Methodist]))).EnsureSuccessStatusCode();
+                break;
+            case "password":
+                (await ChangeAsync(client, Temporary, Chosen)).EnsureSuccessStatusCode();
+                break;
+            case "reset":
+                await using (var scope = app.Services.CreateAsyncScope())
+                {
+                    var users = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
+                    var user = (await users.FindByIdAsync(id.ToString()))!;
+                    var token = await users.GeneratePasswordResetTokenAsync(user);
+                    var links = scope.ServiceProvider.GetRequiredService<RpdFos.Core.Accounts.PasswordLinks>();
+                    Assert.True((await links.SetPasswordAsync(id.ToString("N"), token, Chosen)).Succeeded);
+                }
+                break;
+            case "temporary":
+                (await admin.PostAsJsonAsync($"/api/admin/users/{id}/password", new PasswordRequest(Chosen))).EnsureSuccessStatusCode();
+                break;
+            case "disable":
+                (await admin.PostAsync($"/api/admin/users/{id}/deactivate", null)).EnsureSuccessStatusCode();
+                break;
+            case "lockout":
+                using (var browser = Browser())
+                    for (var i = 0; i < 5; i++)
+                        await SubmitAsync(browser, "/Account/Login", new() { ["Email"] = email, ["Password"] = "Wrong-Passw0rd!" });
+                break;
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/profile")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await other.GetAsync("/api/profile")).StatusCode);
+        client.DefaultRequestHeaders.Authorization = null;
+        var response = await client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "refresh_token", ["client_id"] = ClientId, ["refresh_token"] = refresh
+        }));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("invalid_grant", await response.Content.ReadAsStringAsync());
+    }
+
+    private static async Task<string> SignInForApiAsync(HttpClient client, string email)
+    {
+        await SubmitAsync(client, "/Account/Login", new() { ["Email"] = email, ["Password"] = Temporary });
+        var authorize = await client.GetAsync(AuthorizeUrl(offline: true));
+        Assert.True(authorize.StatusCode == HttpStatusCode.Redirect, await authorize.Content.ReadAsStringAsync());
+        var code = Uri.UnescapeDataString(Regex.Match(authorize.Headers.Location!.OriginalString, "code=([^&]+)").Groups[1].Value);
+        Assert.NotEmpty(code);
+        var response = await client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "authorization_code", ["client_id"] = ClientId, ["code"] = code,
+            ["redirect_uri"] = Callback, ["code_verifier"] = Verifier
+        }));
+        response.EnsureSuccessStatusCode();
+        var tokens = await response.Content.ReadFromJsonAsync<JsonElement>();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tokens.GetProperty("access_token").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/profile")).StatusCode);
+        return tokens.GetProperty("refresh_token").GetString()!;
+    }
+
+    [Fact]
     public async Task Code_issued_before_the_temporary_password_is_not_exchanged_for_tokens()
     {
         await EnsureClientAsync();
@@ -351,7 +497,7 @@ public partial class TemporaryPasswordTests(DatabaseFixture app)
 
         var token = await browser.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
         {
-            ["grant_type"] = "authorization_code", ["client_id"] = AuthSeed.WebClientId, ["code"] = code,
+            ["grant_type"] = "authorization_code", ["client_id"] = ClientId, ["code"] = code,
             ["redirect_uri"] = Callback, ["code_verifier"] = Verifier
         }));
 
@@ -384,12 +530,12 @@ public partial class TemporaryPasswordTests(DatabaseFixture app)
         Assert.Contains("code=", issued.Headers.Location.OriginalString);
     }
 
-    private static string AuthorizeUrl(string extra = "")
+    private static string AuthorizeUrl(string extra = "", bool offline = false)
     {
         var challenge = Convert.ToBase64String(SHA256.HashData(Encoding.ASCII.GetBytes(Verifier)))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        return "/connect/authorize?client_id=" + AuthSeed.WebClientId + "&redirect_uri=" + Uri.EscapeDataString(Callback) +
-               "&response_type=code&scope=openid%20profile%20roles&state=s1&code_challenge=" + challenge +
+        return "/connect/authorize?client_id=" + ClientId + "&redirect_uri=" + Uri.EscapeDataString(Callback) +
+               "&response_type=code&scope=openid%20profile%20roles" + (offline ? "%20offline_access" : "") + "&state=s1&code_challenge=" + challenge +
                "&code_challenge_method=S256&response_mode=query" + extra;
     }
 
@@ -397,16 +543,16 @@ public partial class TemporaryPasswordTests(DatabaseFixture app)
     {
         await using var scope = app.Services.CreateAsyncScope();
         var apps = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
-        if (await apps.FindByClientIdAsync(AuthSeed.WebClientId) is not null) return;
+        if (await apps.FindByClientIdAsync(ClientId) is not null) return;
         await apps.CreateAsync(new OpenIddictApplicationDescriptor
         {
-            ClientId = AuthSeed.WebClientId,
+            ClientId = ClientId,
             ClientType = ClientTypes.Public,
             ConsentType = ConsentTypes.Implicit,
             RedirectUris = { new Uri(Callback) },
             Permissions =
             {
-                Permissions.Endpoints.Authorization, Permissions.Endpoints.Token, Permissions.GrantTypes.AuthorizationCode,
+                Permissions.Endpoints.Authorization, Permissions.Endpoints.Token, Permissions.GrantTypes.AuthorizationCode, Permissions.GrantTypes.RefreshToken,
                 Permissions.ResponseTypes.Code, Permissions.Scopes.Profile, Permissions.Scopes.Roles
             },
             Requirements = { Requirements.Features.ProofKeyForCodeExchange }

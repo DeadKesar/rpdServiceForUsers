@@ -15,6 +15,8 @@ namespace RpdFos.Api.Pages.Account;
 /// </summary>
 public class ChangePasswordModel(UserManager<AppUser> users, SignInManager<AppUser> signIn, AccountPasswords passwords) : PageModel
 {
+    internal const string TemporaryEmailKey = "TemporaryPasswordEmail";
+
     [BindProperty, Required(ErrorMessage = "Введите email")]
     public string Email { get; set; } = "";
 
@@ -32,8 +34,7 @@ public class ChangePasswordModel(UserManager<AppUser> users, SignInManager<AppUs
 
     public List<string> Errors { get; } = [];
 
-    // Адрес приходит со страницы входа или пуст (переход из точки авторизации): вводить его заново не нужно, если известен.
-    public void OnGet(string? email) => Email = email ?? "";
+    public void OnGet() => Email = TempData[TemporaryEmailKey] as string ?? "";
 
     public async Task<IActionResult> OnPostAsync()
     {
@@ -47,7 +48,7 @@ public class ChangePasswordModel(UserManager<AppUser> users, SignInManager<AppUs
 
         // Неизвестный адрес и неверный пароль отвечают одинаково: страница не выдаёт, есть ли такая запись.
         const string wrong = "Неверный email или временный пароль.";
-        if (await users.FindByEmailAsync(Email) is not { } user)
+        if (await users.FindByEmailAsync(Email) is not { MustChangePassword: true } user)
         {
             Errors.Add(wrong);
             return Page();

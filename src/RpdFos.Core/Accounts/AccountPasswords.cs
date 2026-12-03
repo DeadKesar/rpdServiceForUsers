@@ -1,4 +1,7 @@
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using OpenIddict.Abstractions;
+using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
 
 namespace RpdFos.Core.Accounts;
@@ -34,7 +37,7 @@ public sealed record PasswordChangeResult(PasswordChange Outcome, IReadOnlyList<
 /// Текущий пароль проверяется с учётом блокировки: иначе кто-то, севший за чужой открытый сеанс, подбирал бы пароль здесь,
 /// мимо счётчика неудачных попыток входа.
 /// </summary>
-public sealed class AccountPasswords(UserManager<AppUser> users)
+public sealed class AccountPasswords(UserManager<AppUser> users, AppDbContext db, IOpenIddictTokenManager tokens)
 {
     public async Task<PasswordChangeResult> ChangeAsync(AppUser user, string? current, string? next)
     {
@@ -45,27 +48,30 @@ public sealed class AccountPasswords(UserManager<AppUser> users)
         if (string.IsNullOrEmpty(current) || !await users.CheckPasswordAsync(user, current))
         {
             await users.AccessFailedAsync(user);
-            return Failed(await users.IsLockedOutAsync(user) ? PasswordChange.LockedOut : PasswordChange.WrongCurrent);
+            if (!await users.IsLockedOutAsync(user)) return Failed(PasswordChange.WrongCurrent);
+            await tokens.RevokeBySubjectAsync(await users.GetUserIdAsync(user));
+            return Failed(PasswordChange.LockedOut);
         }
         await users.ResetAccessFailedCountAsync(user);
 
         if (next == current)
             return Failed(PasswordChange.SameAsCurrent);
 
+        await using var transaction = await db.Database.BeginTransactionAsync();
         var result = await users.ChangePasswordAsync(user, current, next ?? "");
         if (!result.Succeeded)
             return new PasswordChangeResult(PasswordChange.Weak, [.. result.Errors.Select(e => e.Description)]);
 
-        await ClearMustChangeAsync(user);
+        if (user.MustChangePassword)
+        {
+            user.MustChangePassword = false;
+            result = await users.UpdateAsync(user);
+            if (!result.Succeeded)
+                return new PasswordChangeResult(PasswordChange.Weak, [.. result.Errors.Select(e => e.Description)]);
+        }
+        await tokens.RevokeBySubjectAsync(await users.GetUserIdAsync(user));
+        await transaction.CommitAsync();
         return new PasswordChangeResult(PasswordChange.Changed, []);
-    }
-
-    /// <summary>Снимает признак «сменить при входе»; ничего не пишет, если он и так не стоит.</summary>
-    public async Task ClearMustChangeAsync(AppUser user)
-    {
-        if (!user.MustChangePassword) return;
-        user.MustChangePassword = false;
-        await users.UpdateAsync(user);
     }
 
     /// <summary>Текст для человека — один на страницу входа и на профиль.</summary>

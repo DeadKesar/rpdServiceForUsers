@@ -1,9 +1,9 @@
 using System.Security.Claims;
 using Carter;
-using Microsoft.AspNetCore.Http.Features;
 using RpdFos.Api.Features.Documents;
 using RpdFos.Api.Infrastructure;
 using RpdFos.Core.Data;
+using RpdFos.Core.Data.Entities;
 using RpdFos.Core.Directory;
 using RpdFos.Core.Documents;
 
@@ -37,21 +37,14 @@ public sealed class ImagesModule : ICarterModule
         Guid id, HttpContext http, AppDbContext db, DirectoryAccounts directory, DocumentReview review, DocumentImages images,
         CancellationToken ct)
     {
-        var (document, editorId, _, refusal) = await DocumentsModule.SectionEditorAsync(id, http, db, directory, review, ct);
+        var (document, editorId, scope, refusal) = await DocumentsModule.SectionEditorAsync(id, http, db, directory, review, ct);
         if (refusal is not null) return refusal;
+        if (scope is not (DocumentEditScope.Content or DocumentEditScope.ContentAndPlan))
+            return Results.Problem(statusCode: StatusCodes.Status403Forbidden, title: "Загрузка рисунков недоступна",
+                detail: "Рисунки загружает тот, кто может редактировать содержание документа.");
 
-        if (!http.Request.HasFormContentType)
-            return Refuse("Рисунок присылается файлом в форме (multipart/form-data, поле file).");
-        // Пустая или оборванная форма не разбирается — это неверные данные, а не ошибка сервера.
-        IFormCollection form;
-        try
-        {
-            form = await http.Request.ReadFormAsync(ct);
-        }
-        catch (Exception e) when (e is InvalidDataException or BadHttpRequestException)
-        {
-            return Refuse("Форму с рисунком не удалось разобрать.");
-        }
+        var (form, formRefusal) = await UploadForm.ReadAsync(http.Request, ct, ImageFiles.MaxBytes + FormOverhead);
+        if (formRefusal is not null) return formRefusal;
         var file = form.Files.GetFile("file") ?? form.Files.FirstOrDefault();
         if (file is null) return Refuse("В запросе нет файла рисунка.");
         if (file.Length > ImageFiles.MaxBytes) return Refuse($"Рисунок больше {ImageFiles.MaxBytes / 1024 / 1024} МБ.");
@@ -63,7 +56,7 @@ public sealed class ImagesModule : ICarterModule
             await stream.CopyToAsync(buffer, ct);
             content = buffer.ToArray();
         }
-        var result = await images.AddAsync(document!, editorId, file.FileName, content, ct);
+        var result = await images.AddAsync(document!, editorId, UploadForm.FileName(file), content, ct);
         return result.FileId is { } fileId
             ? Results.Ok(new ImageUploaded(DocumentImages.Address(fileId), fileId))
             : Refuse(result.Detail!);

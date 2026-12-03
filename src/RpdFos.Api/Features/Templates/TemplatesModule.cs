@@ -25,7 +25,7 @@ public class TemplatesModule : ICarterModule
 {
     public void AddRoutes(IEndpointRouteBuilder app)
     {
-        // Читать шаблоны может любой вошедший пользователь, изменять — методист и администратор.
+        // Неопубликованные шаблоны доступны только методисту и администратору.
         var g = app.MapGroup("/api/templates").WithTags("Templates").RequireAuthorization();
 
         g.MapGet("/", List);
@@ -44,9 +44,9 @@ public class TemplatesModule : ICarterModule
     }
 
     private static async Task<List<TemplateItem>> List(
-        string? type, string? status, Guid? planId, AppDbContext db, DocumentTypeRegistry registry, CancellationToken ct)
+        string? type, string? status, Guid? planId, HttpContext http, AppDbContext db, DocumentTypeRegistry registry, CancellationToken ct)
     {
-        var query = db.DocumentTemplates.AsNoTracking();
+        var query = VisibleTemplates(http, db);
         if (!string.IsNullOrEmpty(type)) query = query.Where(t => t.Type == type);
         if (!string.IsNullOrEmpty(status)) query = query.Where(t => t.Status == status);
         if (planId is not null) query = query.Where(t => t.CurriculumPlanId == planId);
@@ -59,10 +59,18 @@ public class TemplatesModule : ICarterModule
     }
 
     private static async Task<IResult> Get(
-        Guid id, AppDbContext db, TemplateLifecycle lifecycle, DocumentTypeRegistry registry, CancellationToken ct)
+        Guid id, HttpContext http, AppDbContext db, TemplateLifecycle lifecycle, DocumentTypeRegistry registry, CancellationToken ct)
     {
-        var t = await db.DocumentTemplates.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+        var t = await VisibleTemplates(http, db).SingleOrDefaultAsync(x => x.Id == id, ct);
         return t is null ? TemplateNotFound() : Results.Ok(await DetailsAsync(t, db, lifecycle, registry, ct));
+    }
+
+    private static IQueryable<DocumentTemplate> VisibleTemplates(HttpContext http, AppDbContext db)
+    {
+        var templates = db.DocumentTemplates.AsNoTracking();
+        return http.User.IsInRole(AppRoles.Methodist) || http.User.IsInRole(AppRoles.Admin)
+            ? templates
+            : templates.Where(t => t.Status == TemplateStatuses.Published);
     }
 
     private static async Task<IResult> Create(
@@ -119,17 +127,19 @@ public class TemplatesModule : ICarterModule
         var uploadedBy = await directory.FindIdAsync(request.HttpContext.User, ct);
         if (uploadedBy is null) return NoDirectoryRecord();
 
-        if (!request.HasFormContentType)
-            return Invalid("Ожидается multipart/form-data", "Поля формы: file — DOCX-шаблон оформления, version — версия шаблона.");
-        var form = await request.ReadFormAsync(ct);
+        var (form, formRefusal) = await UploadForm.ReadAsync(request, ct);
+        if (formRefusal is not null) return formRefusal;
         if (!int.TryParse(form["version"], out var version))
             return Invalid("Не указана версия шаблона", "Поле version — версия шаблона, которую видел клиент.");
         var file = form.Files.GetFile("file");
         var maxBytes = config.GetValue("Templates:MaxFileBytes", 10L * 1024 * 1024);
         if (file is null)
             return Invalid("Файл не выбран", "Нужен DOCX-шаблон оформления с закладками Autofill.");
-        if (!string.Equals(Path.GetExtension(file.FileName), ".docx", StringComparison.OrdinalIgnoreCase))
-            return Invalid("Нужен файл .docx", $"Загружен «{file.FileName}».");
+        var name = UploadForm.FileName(file);
+        if (!UploadForm.HasValidMetadata(file, name))
+            return Invalid("Недопустимое имя или тип файла", "Проверьте длину имени файла и заголовка Content-Type.");
+        if (!string.Equals(Path.GetExtension(name), ".docx", StringComparison.OrdinalIgnoreCase))
+            return Invalid("Нужен файл .docx", $"Загружен «{name}».");
         if (file.Length == 0 || file.Length > maxBytes)
             return Invalid("Недопустимый размер файла", $"Размер {file.Length} байт, допустимо от 1 до {maxBytes}.");
 
@@ -142,7 +152,7 @@ public class TemplatesModule : ICarterModule
         }
         var bookmarks = DocxBookmarks.TryRead(content);
         if (bookmarks is null)
-            return Invalid("Файл не читается как документ Word", $"«{file.FileName}» не открывается как DOCX.");
+            return Invalid("Файл не читается как документ Word", $"«{name}» не открывается как DOCX.");
 
         // Тот же файл уже загружался — используется сохранённый, как при импорте.
         var checksum = Convert.ToHexStringLower(SHA256.HashData(content));
@@ -153,7 +163,7 @@ public class TemplatesModule : ICarterModule
         {
             var uploaded = new UploadedFile
             {
-                UploadedBy = uploadedBy.Value, FileType = UploadedFileTypes.Other, OriginalName = Path.GetFileName(file.FileName),
+                UploadedBy = uploadedBy.Value, FileType = UploadedFileTypes.Other, OriginalName = name,
                 Content = content, MimeType = file.ContentType, SizeBytes = content.Length, Checksum = checksum,
                 UploadedAt = clock.GetUtcNow()
             };
@@ -179,6 +189,8 @@ public class TemplatesModule : ICarterModule
         var t = await db.DocumentTemplates.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (t is null) return TemplateNotFound();
         if (!TemplateTransitions.CanEditDefaults(t.Status)) return Refused(t, TemplateTransitions.DefaultsAction);
+        if (rq.Defaults.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null))
+            return Invalid("Не заданы значения по умолчанию", "Передайте объект или null в поле defaults.");
 
         var errors = TemplateDefaults.Check(t.Schema, JsonNode.Parse(rq.Defaults.GetRawText()), registry.FindSchema, validator,
             out var normalized);

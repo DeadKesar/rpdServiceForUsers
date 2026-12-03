@@ -63,7 +63,7 @@ public class DocumentReopeningApiTests(DatabaseFixture app)
         foreach (var client in new[] { c.Author, c.Methodist, c.Other, c.Admin, c.Head, c.Umu })
             Assert.Empty(await FeedAsync(client, c.Created, NotificationEvents.ApprovalInterrupted));
         Assert.Null((await DetailsAsync(c.Author, c.Created)).Approval);
-        Assert.Null((await DetailsAsync(c.Head, c.Created)).Approval);
+        Assert.Equal(HttpStatusCode.Forbidden, (await c.Head.GetAsync($"/api/documents/{c.Created.Document.Id}")).StatusCode);
 
         // Документ снова на проверке у методиста: он правит его и принимает.
         Assert.Equal((true, true), (forMethodist.Editable, forMethodist.Actions.Review));
@@ -80,6 +80,7 @@ public class DocumentReopeningApiTests(DatabaseFixture app)
         foreach (var client in new[] { c.Author, c.Head, c.Umu, c.Other })
         {
             var item = Assert.Single(await FeedAsync(client, c.Created, NotificationEvents.ReturnedForCorrection));
+            Assert.Equal(client == c.Head || client == c.Umu ? (Guid?)null : c.Created.Document.Id, item.DocumentId);
             Assert.StartsWith($"Возвращён на исправление: {c.Created.Document.Title}. Методист: {c.MethodistRecord.ShortName}", item.Text);
             Assert.EndsWith($"Причина: {Reason}.", item.Text);
         }
@@ -354,9 +355,10 @@ public class DocumentReopeningApiTests(DatabaseFixture app)
         foreach (var client in new[] { c.Head, c.Umu, c.Admin })
             Assert.Empty(await FeedAsync(client, c.Created, NotificationEvents.StatusForced));
 
-        // Круг прерван: согласующему, чья отметка ждала (Umu), — «Круг согласования прерван» со ссылкой; уже согласовавшему (Head),
+        // Круг прерван: согласующему, чья отметка ждала (Umu), — «Круг согласования прерван» без ссылки; уже согласовавшему (Head),
         // совершившему смену и остальным — нет. Ждавшее «ждёт вашего согласования» прочитанным не остаётся.
         var interrupted = Assert.Single(await FeedAsync(c.Umu, c.Created, NotificationEvents.ApprovalInterrupted));
+        Assert.Null(interrupted.DocumentId);
         Assert.StartsWith($"Круг согласования прерван: {c.Created.Document.Title}. Администратор: {c.AdminRecord.ShortName}", interrupted.Text);
         Assert.EndsWith("Комментарий: Согласующий в отпуске.", interrupted.Text);
         Assert.All(await FeedAsync(c.Umu, c.Created, NotificationEvents.AwaitingMark), n => Assert.NotNull(n.ReadAt));
@@ -416,8 +418,8 @@ public class DocumentReopeningApiTests(DatabaseFixture app)
         var item = Assert.Single(feed);
         Assert.Null(item.DocumentId);
         Assert.StartsWith($"Круг согласования прерван: {c.Created.Document.Title}.", item.Text);
-        // Заведующий кафедрой открыть документ может: его событие — со ссылкой.
-        Assert.Single(await FeedAsync(c.Head, c.Created, NotificationEvents.ApprovalInterrupted));
+        // Заведующий кафедрой тоже теряет доступ после прерывания круга.
+        Assert.Null(Assert.Single(await FeedAsync(c.Head, c.Created, NotificationEvents.ApprovalInterrupted)).DocumentId);
     }
 
     private sealed record Circle(
@@ -483,9 +485,19 @@ public class DocumentReopeningApiTests(DatabaseFixture app)
         return (app.CreateClientFor(role, employee!.IdentitySubject), employee);
     }
 
-    private static async Task<List<NotificationItem>> FeedAsync(HttpClient client, DocumentDetails document, string eventType) =>
-        (await client.GetFromJsonAsync<List<NotificationItem>>($"/api/notifications?limit={NotificationsModule.MaxLimit}"))!
-            .Where(n => n.DocumentId == document.Document.Id && n.EventType == eventType).ToList();
+    private async Task<List<NotificationItem>> FeedAsync(HttpClient client, DocumentDetails document, string eventType)
+    {
+        var feed = (await client.GetFromJsonAsync<List<NotificationItem>>($"/api/notifications?limit={NotificationsModule.MaxLimit}"))!;
+        var result = new List<NotificationItem>();
+        foreach (var item in feed.Where(n => n.EventType == eventType))
+        {
+            if (item.DocumentId == document.Document.Id ||
+                item.DocumentId is null && (await PayloadAsync(item)).TryGetProperty("document_id", out var id) &&
+                id.GetGuid() == document.Document.Id)
+                result.Add(item);
+        }
+        return result;
+    }
 
     private async Task<JsonElement> PayloadAsync(NotificationItem item)
     {

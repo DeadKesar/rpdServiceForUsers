@@ -125,16 +125,22 @@ public sealed class DocumentNotifications(AppDbContext db, DirectoryAccounts dir
     /// нового приёма. В тексте — кто и причина.
     /// </summary>
     public async Task ReturnedForCorrectionAsync(
-        Document document, Guid by, string reason, DateTimeOffset at, CancellationToken ct = default)
+        Document document, Guid by, string reason, DateTimeOffset at, Func<Guid, Task<bool>> canOpen, CancellationToken ct = default)
     {
         var signatories = await db.DocumentSignatures.AsNoTracking()
             .Where(s => s.DocumentId == document.Id && s.ResolvedUserId != null).Select(s => s.ResolvedUserId!.Value).ToListAsync(ct);
-        var to = Others((await directory.ActiveHoldersOfAsync(AppRoles.Methodist, ct)).Append(document.AuthorId).Concat(signatories), by);
-        if (to.Count == 0) return;
+        var linked = Others((await directory.ActiveHoldersOfAsync(AppRoles.Methodist, ct)).Append(document.AuthorId), by).ToList();
+        var unlinked = new List<Guid>();
+        foreach (var id in Others(signatories, by).Except(linked))
+            (await canOpen(id) ? linked : unlinked).Add(id);
+        if (linked.Count == 0 && unlinked.Count == 0) return;
         var who = await NameAsync(by, ct);
-        await AddAsync(NotificationEvents.ReturnedForCorrection, document, to, at,
-            Text($"Возвращён на исправление: {document.Title}", $"Методист: {who}", $"Причина: {reason}"),
-            new JsonObject { ["by"] = who, ["comment"] = reason }, ct);
+        var phrase = Text($"Возвращён на исправление: {document.Title}", $"Методист: {who}", $"Причина: {reason}");
+        var parameters = new JsonObject { ["by"] = who, ["comment"] = reason, ["document_id"] = document.Id };
+        if (linked.Count > 0)
+            await AddAsync(NotificationEvents.ReturnedForCorrection, document, linked, at, phrase, parameters, ct);
+        if (unlinked.Count > 0)
+            await AddAsync(NotificationEvents.ReturnedForCorrection, document, unlinked, at, phrase, parameters, ct, linked: false);
     }
 
     /// <summary>
@@ -354,7 +360,7 @@ public sealed class DocumentNotifications(AppDbContext db, DirectoryAccounts dir
 
         var who = await NameAsync(by, ct);
         var phrase = Text($"Круг согласования прерван: {document.Title}", $"{byTitle}: {who}", $"Комментарий: {comment}");
-        var parameters = new JsonObject { ["by"] = who, ["comment"] = comment };
+        var parameters = new JsonObject { ["by"] = who, ["comment"] = comment, ["document_id"] = document.Id };
         if (linked.Count > 0) await AddAsync(NotificationEvents.ApprovalInterrupted, document, linked, at, phrase, parameters, ct);
         if (unlinked.Count > 0)
             await AddAsync(NotificationEvents.ApprovalInterrupted, document, unlinked, at, phrase, parameters, ct, linked: false);

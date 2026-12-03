@@ -72,11 +72,18 @@ public sealed class DocumentEditing(
         var facts = (await DisciplineFacts.LoadForAsync(db, document, ct))!;
         if (!ConditionalSections.IsVisible(sectionSchema, DocumentSemesters.Of(JsonDocument.Parse(document.Payload).RootElement, facts)))
             return new(SectionUpdateProblem.HiddenSection, [], null);
+        if (value.ValueKind == JsonValueKind.Undefined)
+            return new(SectionUpdateProblem.Invalid, [new($"/{section}", "Передайте значение раздела в поле value")], null);
 
         var payload = JsonNode.Parse(document.Payload)!.AsObject();
         var updated = payload.DeepClone().AsObject();
         // Очищенный раздел (null) уходит из содержимого: в схеме пустых значений нет.
         var sanitized = Sanitize(JsonNode.Parse(value.GetRawText()), sectionSchema, root, 0, _ => true);
+        if (document.Type == TemplateTypes.Fos && section == "task_bank" && sanitized is JsonArray bank)
+        {
+            var invalidNumbers = FosContent.TaskNumberErrors(bank).ToList();
+            if (invalidNumbers.Count > 0) return new(SectionUpdateProblem.Invalid, invalidNumbers, null);
+        }
         // Рисунок остаётся в тексте, если он связан с документом или принадлежит документу, который правящий читает
         // (вставка из буфера); такую связь добавляет это же сохранение. Проверка без сохранения базу не меняет.
         List<Guid> imagesToLink = [];

@@ -78,8 +78,8 @@ public static class AuthSeed
         var (linked, problems) = await directory.LinkUnlinkedAccountsAsync();
         if (linked > 0)
             logger.LogInformation("Связано со справочником сотрудников учётных записей: {Count}", linked);
-        foreach (var (accountEmail, problem) in problems)
-            logger.LogWarning("Учётная запись {Email} не связана со справочником сотрудников: {Problem}", accountEmail, problem);
+        foreach (var (_, problem) in problems)
+            logger.LogWarning("Учётная запись не связана со справочником сотрудников: {Problem}", problem);
 
         // 4. Первый администратор — из user-secrets (в репозиторий пароль не попадает).
         var users = services.GetRequiredService<UserManager<AppUser>>();

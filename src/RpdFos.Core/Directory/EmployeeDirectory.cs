@@ -201,6 +201,15 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
     {
         if (string.IsNullOrWhiteSpace(data.ShortName))
             return new(DirectoryProblemKind.Invalid, "Не указаны фамилия и инициалы", "Поле «Фамилия И. О.» обязательно.");
+        foreach (var (label, value, limit) in new (string, string?, int)[]
+        {
+            ("Фамилия И. О.", data.ShortName, 255), ("ФИО", data.FullName, 255),
+            ("Имя для документов", data.NameForDocument, 255), ("Email", data.Email, 255),
+            ("Должность", data.Position, 255), ("Наименование подписанта", data.OfficialDesignation, 255),
+            ("Учёная степень", data.AcademicDegree, 100)
+        })
+            if (Trim(value)?.Length > limit)
+                return new(DirectoryProblemKind.Invalid, "Поле слишком длинное", $"Поле «{label}» — до {limit} символов.");
         var hasDirections = data.DirectionIds is { Length: > 0 };
         if (data.SignatoryRole is not { } role)
             return hasDirections ? ExtraDirection("Направления указываются только у председателя УМК.") : null;

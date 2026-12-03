@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
+using RpdFos.Core.Directory;
 
 namespace RpdFos.Core.Documents;
 
@@ -36,7 +37,8 @@ public sealed record ReopeningResult(ReopeningProblem? Problem, Guid? OtherId = 
 /// </para>
 /// </summary>
 public sealed class DocumentReopening(
-    AppDbContext db, DocumentHistory history, DocumentNotifications notifications, DocumentApproval approval, TimeProvider clock)
+    AppDbContext db, DocumentHistory history, DocumentNotifications notifications, DocumentApproval approval,
+    DisciplineAssignments assignments, LinkedDocuments links, DirectoryAccounts directory, TimeProvider clock)
 {
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -58,8 +60,12 @@ public sealed class DocumentReopening(
         await history.SnapshotAsync(document, reviewerId, VersionTriggers.StatusChange, ct);
         db.AuditLog.Add(Audit(document, reviewerId, AuditEvents.ReturnedForCorrection, at,
             new JsonObject { ["from"] = from, ["to"] = document.Status, ["comment"] = text }));
-        await notifications.ReturnedForCorrectionAsync(document, reviewerId, text, at, ct);
+        await notifications.ReturnedForCorrectionAsync(document, reviewerId, text, at, CanOpenAsync, ct);
         return new(null);
+
+        async Task<bool> CanOpenAsync(Guid id) =>
+            await directory.RolesOfActiveAsync(id, ct) is { } roles &&
+            await DocumentVisibility.CanOpenAsync(approval, assignments, links, document, id, roles, ct);
     }
 
     /// <summary>

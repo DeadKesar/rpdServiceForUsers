@@ -54,6 +54,7 @@ builder.Services.AddIdentity<AppUser, IdentityRole<Guid>>(o =>
     .AddDefaultTokenProviders()
     // Ссылки «Забыли пароль?» и приглашения: сроки, провайдер токена приглашения, русские ошибки (этап 8, A6).
     .AddAccountLinks();
+builder.Services.Configure<SecurityStampValidatorOptions>(o => o.ValidationInterval = TimeSpan.FromMinutes(2));
 
 // Сервер авторизации OpenIddict внутри хоста API: OpenID Connect, authorization code + PKCE.
 // Основа — официальный пример OpenIddict «Balosar».
@@ -95,6 +96,7 @@ builder.Services.AddOpenIddict()
     {
         // Токены проверяет этот же хост — без обращения к внешнему серверу.
         o.UseLocalServer();
+        o.EnableTokenEntryValidation();
         o.UseAspNetCore();
     });
 

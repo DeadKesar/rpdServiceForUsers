@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Carter;
+using OfficeArchive = DisciplineDataExtractor.OfficeArchive;
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using RpdFos.Api.Infrastructure;
@@ -151,16 +152,19 @@ public class DirectoryModule : ICarterModule
         IBackgroundJobClient jobs, IConfiguration config, TimeProvider clock, CancellationToken ct)
     {
         if (await accounts.FindIdAsync(request.HttpContext.User, ct) is not Guid by) return NoDirectoryRecord();
-        if (!request.HasFormContentType)
-            return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Ожидается multipart/form-data");
-        var file = (await request.ReadFormAsync(ct)).Files.GetFile("file");
+        var (form, formRefusal) = await UploadForm.ReadAsync(request, ct);
+        if (formRefusal is not null) return formRefusal;
+        var file = form.Files.GetFile("file");
         var maxBytes = config.GetValue("Imports:MaxFileBytes", 10L * 1024 * 1024);
         if (file is null)
             return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Файл не выбран",
                 detail: "Нужен файл должностей .xlsx.");
-        if (!string.Equals(Path.GetExtension(file.FileName), ".xlsx", StringComparison.OrdinalIgnoreCase))
+        var name = UploadForm.FileName(file);
+        if (!UploadForm.HasValidMetadata(file, name))
+            return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Недопустимое имя или тип файла");
+        if (!string.Equals(Path.GetExtension(name), ".xlsx", StringComparison.OrdinalIgnoreCase))
             return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Нужен файл .xlsx",
-                detail: $"Загружен «{file.FileName}».");
+                detail: $"Загружен «{name}».");
         if (file.Length == 0 || file.Length > maxBytes)
             return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Недопустимый размер файла",
                 detail: $"Размер {file.Length} байт, допустимо от 1 до {maxBytes}.");
@@ -172,6 +176,8 @@ public class DirectoryModule : ICarterModule
             await stream.CopyToAsync(buffer, ct);
             content = buffer.ToArray();
         }
+        if (!OfficeArchive.HasSignature(content))
+            return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Файл не читается как книга Excel");
         var checksum = Convert.ToHexStringLower(SHA256.HashData(content));
         var now = clock.GetUtcNow();
         // Тот же файл уже загружался — используется сохранённый.
@@ -181,7 +187,7 @@ public class DirectoryModule : ICarterModule
         {
             var uploaded = new UploadedFile
             {
-                UploadedBy = by, FileType = UploadedFileTypes.Employees, OriginalName = Path.GetFileName(file.FileName),
+                UploadedBy = by, FileType = UploadedFileTypes.Employees, OriginalName = name,
                 Content = content, MimeType = file.ContentType, SizeBytes = content.Length, Checksum = checksum, UploadedAt = now
             };
             db.UploadedFiles.Add(uploaded);
@@ -189,7 +195,7 @@ public class DirectoryModule : ICarterModule
         }
         var run = new DirectoryImport { StartedBy = by, FileId = fileId.Value, StartedAt = now };
         db.DirectoryImports.Add(run);
-        db.AuditLog.Add(AuditLogEntry.ForImport(run.Id, [file.FileName], by, now));
+        db.AuditLog.Add(AuditLogEntry.ForImport(run.Id, [name], by, now));
         await db.SaveChangesAsync(ct);
 
         jobs.Enqueue<DirectoryImportJob>(JobQueues.Parsing, job => job.RunAsync(run.Id, CancellationToken.None));

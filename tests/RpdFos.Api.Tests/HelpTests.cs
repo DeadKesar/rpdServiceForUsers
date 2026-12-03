@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Mvc.RazorPages;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using RpdFos.Api.Features.Help;
 using RpdFos.Web.Help;
 using Xunit;
 
@@ -20,6 +21,17 @@ public sealed class HelpTests(WebApplicationFactory<Program> factory) : IClassFi
 
     private HttpClient Client() => factory.WithWebHostBuilder(b => b.UseEnvironment("Testing"))
         .CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+    [Fact]
+    public async Task Missing_manual_is_404_even_when_its_name_is_in_the_help_map()
+    {
+        var missingFolder = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        using var host = factory.WithWebHostBuilder(b => b.UseEnvironment("Testing")
+            .ConfigureServices(services => services.AddSingleton(new HelpPages(missingFolder))));
+        using var client = host.CreateClient();
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/help/teacher")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/help/unknown")).StatusCode);
+    }
 
     // Страницы клиента — по @page компонентов, страницы хоста — по маршрутам Razor Pages.
     private List<string> AppRoutes()

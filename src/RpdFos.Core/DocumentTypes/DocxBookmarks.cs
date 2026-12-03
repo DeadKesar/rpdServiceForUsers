@@ -1,3 +1,4 @@
+using DisciplineDataExtractor;
 using System.Text.RegularExpressions;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
@@ -46,6 +47,7 @@ public static partial class DocxBookmarks
     /// <summary>Базовые имена закладок с префиксом Autofill по порядку первого появления в документе.</summary>
     public static IReadOnlyList<BookmarkGroup> Read(byte[] docx)
     {
+        OfficeArchive.Check(docx);
         using var document = WordprocessingDocument.Open(new MemoryStream(docx), false);
         var main = document.MainDocumentPart ?? throw new InvalidDataException("В документе нет основной части.");
 
