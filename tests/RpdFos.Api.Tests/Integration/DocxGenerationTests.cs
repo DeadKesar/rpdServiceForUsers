@@ -122,7 +122,7 @@ public class DocxGenerationTests(DatabaseFixture app)
         var paragraphs = body.Elements<Paragraph>().ToList();
         var requirements = paragraphs.FindIndex(p => p.InnerText.StartsWith("Для изучения дисциплины «"));
         Assert.Equal(afterBachelor, paragraphs[requirements + 1].InnerText);
-        Assert.DoesNotContain(item.Unfilled, u => u.StartsWith("AutofillRequirementsLast"));
+        Assert.DoesNotContain(item.Unfilled, u => u.Contains("Дисциплины и практики, результаты которых нужны для освоения дисциплины"));
         // 2.2: где применяются — списком «индекс название» из плана.
         var next = body.Elements<Paragraph>().Where(p => later.Any(d => p.InnerText == $"{d.Code} {d.Name}")).ToList();
         Assert.Equal(2, next.Count);
@@ -183,8 +183,8 @@ public class DocxGenerationTests(DatabaseFixture app)
         Assert.Equal("протокол № ________ от \"___\" __________ 20__г.", Line("протокол №"));
         Assert.StartsWith("доцент", Line("доцент"));
         Assert.Contains("М.\u00A0М.\u00A0Методист", Line("доцент"));
-        Assert.Contains(item.Unfilled, u => u.StartsWith("AutofillProtocolNumber1") && u.EndsWith("оставлен бланк"));
-        Assert.Contains(item.Unfilled, u => u.StartsWith("AutofillDeveloperName2") && u.EndsWith("оставлен бланк"));
+        Assert.Contains(item.Unfilled, u => u.Contains("Протокол заседания кафедры → Номер") && u.EndsWith("оставлен бланк"));
+        Assert.Contains(item.Unfilled, u => u.Contains("Составители → № 2 → ") && u.EndsWith("оставлен бланк"));
 
         // Форматированный текст: полужирный фрагмент и список с нумерацией Word.
         Assert.Contains(body.Descendants<Run>(), r => r.InnerText == "высшей математики" && r.RunProperties?.Bold is not null);

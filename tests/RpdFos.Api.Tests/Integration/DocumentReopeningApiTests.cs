@@ -333,6 +333,10 @@ public class DocumentReopeningApiTests(DatabaseFixture app)
             c.Admin.PostAsJsonAsync(Url(c.Created, "force-status"), new ForceStatusRequest(version, S.UnderReview, " Согласующий в отпуске ")),
             S.UnderReview);
 
+        var save = await c.Author.PostAsJsonAsync(Url(c.Created, "save"), new DocumentVersionRequest(version));
+        Assert.Equal(HttpStatusCode.Conflict, save.StatusCode);
+        Assert.Equal(DocumentsModule.StatusForced, (await save.Content.ReadFromJsonAsync<ProblemDetails>())!.Title);
+
         // Круг прерван, как при возврате: документ ушёл из очереди, ни согласовать, ни вернуть его уже нельзя.
         Assert.DoesNotContain(await QueueAsync(c.Umu), q => q.Id == c.Created.Document.Id);
         Assert.Equal(HttpStatusCode.Conflict, (await c.Umu.PostAsync(Url(c.Created, "approval/approve"), null)).StatusCode);

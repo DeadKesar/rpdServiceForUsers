@@ -221,14 +221,15 @@ public static partial class DocxGenerator
             }
 
             // Выбирать из плана не из чего (у дисциплины 1 семестра нет предшественников) — формулировка из сопоставления.
+            var missing = Describe(kind, goal, part, name);
             if (kind == BookmarkTargetKinds.Field && context.NoCandidatesText(goal, target.NoCandidates) is { } noCandidates)
             {
-                Place(range, bookmark, baseName, PrintValue.Text(noCandidates), name, Describe(kind, goal, part));
+                Place(range, bookmark, baseName, PrintValue.Text(noCandidates), name, missing);
                 return;
             }
 
             var value = Value(kind, goal, part, form, name);
-            Place(range, bookmark, baseName, value, name, Describe(kind, goal, part));
+            Place(range, bookmark, baseName, value, name, missing);
         }
 
         private PrintValue Value(string kind, string goal, string? part, string form, string name)
@@ -268,12 +269,12 @@ public static partial class DocxGenerator
             return value;
         }
 
-        private static string Describe(string kind, string goal, string? part) => kind switch
+        private string Describe(string kind, string goal, string? part, string name) => kind switch
         {
-            BookmarkTargetKinds.Field => $"поле {goal} не заполнено",
-            BookmarkTargetKinds.Source => $"в данных плана нет значения {goal}",
-            BookmarkTargetKinds.Signature => $"подписант {goal} не найден ({part})",
-            _ => $"пустое значение {goal}"
+            BookmarkTargetKinds.Field => $"{context.PlaceTitle(goal) ?? "Поле документа"} — не заполнено",
+            BookmarkTargetKinds.Source => $"{name} — в данных плана нет значения {goal}",
+            BookmarkTargetKinds.Signature => $"{name} — подписант {goal} не найден ({part})",
+            _ => $"{name} — пустое значение {goal}"
         };
 
         // Элементы между началом и концом закладки по порядку документа.
@@ -299,7 +300,7 @@ public static partial class DocxGenerator
             {
                 // Закладка вокруг бланка («________», «"___" ______ 20__ г.»): пустое значение бланк не стирает —
                 // его заполнят вручную; значение заменяет бланк.
-                if (value.IsEmpty) unfilled.Add($"{name} — {missing}, оставлен бланк");
+                if (value.IsEmpty) unfilled.Add($"{missing}, оставлен бланк");
                 else if (value.Blocks.Count > 1 && range.OfType<Text>().FirstOrDefault() is { } first)
                 {
                     // Бланк на нескольких абзацах («Составитель … (Ф.И.О.)»): остаётся первый абзац, значение — по абзацу на блок.
@@ -312,7 +313,7 @@ public static partial class DocxGenerator
                 return;
             }
 
-            if (value.IsEmpty) unfilled.Add($"{name} — {missing}");
+            if (value.IsEmpty) unfilled.Add(missing);
             var paragraph = text.Ancestors<Paragraph>().FirstOrDefault();
             var whole = paragraph is not null && paragraph.Descendants<Text>().Count() == 1 && text.Text.Trim() == baseName;
             // Значение внутри абзаца с другим текстом печатается строкой: рисунку в ней места нет.

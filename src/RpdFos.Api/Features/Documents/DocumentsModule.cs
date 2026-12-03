@@ -362,6 +362,10 @@ public class DocumentsModule : ICarterModule
                     title: "Раздел не найден", detail: $"Раздела «{section}» нет в структуре документа."),
                 SectionUpdateProblem.HiddenSection => Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity,
                     title: "Раздел не предусмотрен учебным планом", detail: "Для дисциплины этот раздел не заполняется."),
+                SectionUpdateProblem.ReadOnlyChanged when result.Errors is [{ Message: DocumentEditing.RefreshFromRpdRequired }] =>
+                    Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity,
+                        title: DocumentEditing.RefreshFromRpdRequired,
+                        extensions: new Dictionary<string, object?> { ["errors"] = result.Errors }),
                 _ => Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity,
                     title: problem == SectionUpdateProblem.ReadOnlyChanged ? "Поля из учебного плана не изменяются" : "Раздел заполнен с ошибками",
                     detail: string.Join(" ", result.Errors.Select(e => $"{e.Path}: {e.Message}.")),
@@ -472,7 +476,7 @@ public class DocumentsModule : ICarterModule
         if (problem == ReviewProblem.UnresolvedComments)
             return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Есть неразрешённые замечания",
                 // Два выхода, теми же словами, что плашка возврата с согласования в клиенте: замечания можно снять или вернуть документ.
-                detail: "Документ с неразрешёнными замечаниями не принимается: снимите их (кнопка «Разрешено» у поля или в списке замечаний) или верните документ автору на доработку.");
+                detail: "Документ с неразрешёнными замечаниями не принимается: нажмите «Разрешено» у поля или верните документ автору на доработку. Если запись удалена, снимите замечание к ней в сводном списке.");
         // Как при отправке: принимается только документ без ошибок полной проверки (этап 5.2).
         if (problem == ReviewProblem.CheckFailed)
             return Results.Problem(statusCode: StatusCodes.Status422UnprocessableEntity, title: "Документ не прошёл проверку",
@@ -1088,13 +1092,23 @@ public class DocumentsModule : ICarterModule
 
     public const string TakenByReviewer = "Документ взят на проверку методистом";
 
-    // Отказ автору: документ, который у него открыт, взял на проверку методист, — понятным текстом (этап 6, A1).
+    public const string StatusForced = "Статус документа изменён администратором";
+
     private static async Task<IResult> AuthorRefusedAsync(
-        Document document, bool isAuthor, DocumentReview review, string action, CancellationToken ct) =>
-        isAuthor && await review.TakenByReviewerAsync(document, ct)
-            ? Results.Problem(statusCode: StatusCodes.Status409Conflict, title: TakenByReviewer,
-                detail: "Изменения не сохранены: документ проверяет методист. Скопируйте введённое и перезагрузите документ.")
-            : Refused(document, action);
+        Document document, bool isAuthor, DocumentReview review, string action, CancellationToken ct)
+    {
+        var change = isAuthor ? await review.LatestAuthorStatusChangeAsync(document, ct) : null;
+        return change switch
+        {
+            DocumentReview.AuthorStatusChange.TakenByReviewer => Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                title: TakenByReviewer,
+                detail: "Изменения не сохранены: документ проверяет методист. Скопируйте введённое и перезагрузите документ."),
+            DocumentReview.AuthorStatusChange.Forced => Results.Problem(statusCode: StatusCodes.Status409Conflict,
+                title: StatusForced,
+                detail: "Скопируйте введённое и перезагрузите документ, чтобы увидеть его текущий статус."),
+            _ => Refused(document, action)
+        };
+    }
 
     private static IResult Refused(Document document, string action) =>
         Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Действие недоступно в этом статусе",

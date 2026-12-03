@@ -491,11 +491,11 @@ else
             @ReadOnlyReason(d.Status)
             @if (details.Actions.ReturnForCorrection)
             {
-                <span>Чтобы исправить документ, верните его на исправление — согласование придётся пройти заново.</span>
+                <span> Чтобы исправить документ, верните его на исправление — согласование придётся пройти заново.</span>
             }
             @if (details.Actions.CorrectPlan)
             {
-                <span>Исправить можно поля из учебного плана — изменения сохраняются автоматически и записываются в историю.</span>
+                <span> Исправить можно поля из учебного плана — изменения сохраняются автоматически и записываются в историю.</span>
             }
         </div>
     }
@@ -1095,7 +1095,7 @@ else
     {
         if (transferTo is not { } next) return;
         if (!await confirm.AskAsync($"Передать документ «{details!.Document.DisciplineName}» автору {next.ShortName}? " +
-                "Править его сможет только новый автор; прежний автор документ больше не увидит.", "Передача документа")) return;
+                "Прежний автор не сможет править документ.", "Передача документа")) return;
         await ChangeStatusAsync("transfer", new { version, employeeId = next.Id, reason = transferReason },
             $"Документ передан: новый автор — {next.ShortName.TrimEnd('.')}.");
     }

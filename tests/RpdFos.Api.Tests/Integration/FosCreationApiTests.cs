@@ -547,7 +547,9 @@ public class FosCreationApiTests(DatabaseFixture fixture) : AssignmentTestBase(f
             var response = await author.PatchAsJsonAsync($"/api/documents/{fos.Document.Id}/sections/{section}",
                 new SectionUpdateRequest(fos.Document.Version, JsonDocument.Parse(value.ToJsonString()).RootElement));
             Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
-            Assert.Contains(section, await response.Content.ReadAsStringAsync());
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Данные РПД обновляет кнопка «Обновить из РПД»", body.GetProperty("title").GetString());
+            Assert.Equal($"/{section}", body.GetProperty("errors")[0].GetProperty("path").GetString());
         }
         var saved = await author.PatchAsJsonAsync($"/api/documents/{fos.Document.Id}/sections/linked_rpd",
             new SectionUpdateRequest(fos.Document.Version, JsonDocument.Parse(link.ToJsonString()).RootElement));

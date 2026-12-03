@@ -76,6 +76,7 @@ public static class TemplateTitles
         "acc" => "винительный падеж",
         "ins" => "творительный падеж",
         "prep" => "предложный падеж",
+        "lower" => "со строчной буквы",
         _ => form ?? ""
     };
 

@@ -57,7 +57,7 @@
         }
     </p>
     <p>
-        Дисциплин: @current.Counts.Disciplines, компетенций: @current.Counts.Competences, сотрудников: @current.Counts.Employees.
+        Дисциплин: @current.Counts.Disciplines, компетенций: @current.Counts.Competences@(current.Files.Positions is not null ? $", сотрудников: {current.Counts.Employees}" : "").
         Ошибок: @current.Issues.Count(i => i.Severity == "error"), предупреждений: @current.Issues.Count(i => i.Severity == "warning").
     </p>
 
@@ -114,7 +114,7 @@ else
                     <td>@StatusTitle(r.Status)</td>
                     <td>@r.Counts.Disciplines</td>
                     <td>@r.Counts.Competences</td>
-                    <td>@r.Counts.Employees</td>
+                    <td>@(r.HasEmployeesFile ? r.Counts.Employees.ToString() : "—")</td>
                     <td>@r.Errors</td>
                     <td>@r.Warnings</td>
                 </tr>
@@ -273,7 +273,8 @@ else
     private sealed record Accepted(Guid Id);
     private sealed record Counts(int Disciplines, int Competences, int Employees);
     private sealed record Issue(string Severity, string File, string? Sheet, int? Row, string Message);
-    private sealed record RunDetails(Guid Id, string Status, DateTimeOffset StartedAt, DateTimeOffset? CompletedAt, Counts Counts, List<Issue> Issues);
-    private sealed record RunItem(Guid Id, string Status, DateTimeOffset StartedAt, DateTimeOffset? CompletedAt, Counts Counts, int Errors, int Warnings);
+    private sealed record FileNames(string? Positions);
+    private sealed record RunDetails(Guid Id, string Status, DateTimeOffset StartedAt, DateTimeOffset? CompletedAt, Counts Counts, FileNames Files, List<Issue> Issues);
+    private sealed record RunItem(Guid Id, string Status, DateTimeOffset StartedAt, DateTimeOffset? CompletedAt, Counts Counts, int Errors, int Warnings, bool HasEmployeesFile);
     private sealed record Problem(Dictionary<string, string[]>? Errors);
 }

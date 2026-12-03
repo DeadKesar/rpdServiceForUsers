@@ -32,6 +32,7 @@ public sealed class DocumentEditing(
     ValidationRuleSet rules, DocumentHistory history, DocumentNotifications notifications, TimeProvider clock)
 {
     public const string ReadOnlyChanged = "Поле из учебного плана — изменять нельзя";
+    public const string RefreshFromRpdRequired = "Данные РПД обновляет кнопка «Обновить из РПД»";
 
     private static readonly JsonSerializerOptions Json = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
@@ -97,7 +98,9 @@ public sealed class DocumentEditing(
             .Where(p => scope == DocumentEditScope.Content || !planPaths.Contains(p));
         var changed = locked
             .Where(p => !JsonNode.DeepEquals(At(payload, p), At(updated, p)))
-            .Select(p => new DocumentValidationError(p, ReadOnlyChanged)).ToList();
+            .Select(p => new DocumentValidationError(p, document.Type == TemplateTypes.Fos && p is ("/linked_rpd" or "/competence_indicators")
+                ? RefreshFromRpdRequired
+                : ReadOnlyChanged)).ToList();
         if (changed.Count > 0) return new(SectionUpdateProblem.ReadOnlyChanged, changed, null);
         // После приёма и у администратора — только поля плана: остальное содержимое раздела должно совпасть.
         if (scope == DocumentEditScope.PlanOnly && !JsonNode.DeepEquals(Without(payload[section], section, planPaths),

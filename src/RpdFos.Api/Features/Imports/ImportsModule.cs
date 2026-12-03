@@ -121,7 +121,7 @@ public class ImportsModule : ICarterModule
         }
         foreach (var duplicate in files.GroupBy(f => f.Checksum).Where(g => g.Count() > 1))
             foreach (var f in duplicate)
-                errors[f.Field] = [$"Один и тот же файл загружен в поля {string.Join(", ", duplicate.Select(x => x.Field))}."];
+                errors[f.Field] = [$"Один и тот же файл загружен в поля {string.Join(", ", duplicate.Select(x => $"«{Slots.Single(s => s.Field == x.Field).Title}»"))}."];
         if (errors.Count > 0)
             return Results.ValidationProblem(errors, statusCode: StatusCodes.Status422UnprocessableEntity,
                 title: "Файлы не приняты");
@@ -191,7 +191,7 @@ public class ImportsModule : ICarterModule
             var issues = ImportIssue.Deserialize(r.ErrorsLog);
             return new ImportRunItem(r.Id, r.Status, r.StartedAt, r.CompletedAt,
                 new ImportCounts(r.ExtractedDisciplinesCount, r.ExtractedCompetencesCount, r.ExtractedEmployeesCount),
-                issues.Count(i => i.Severity == ImportIssue.Error), issues.Count(i => i.Severity == ImportIssue.Warning));
+                issues.Count(i => i.Severity == ImportIssue.Error), issues.Count(i => i.Severity == ImportIssue.Warning), r.EmployeesFileId.HasValue);
         }).ToList());
     }
 }
@@ -208,7 +208,7 @@ public record ImportRunDetails(
 
 public record ImportRunItem(
     Guid Id, string Status, DateTimeOffset StartedAt, DateTimeOffset? CompletedAt, ImportCounts Counts,
-    int Errors, int Warnings);
+    int Errors, int Warnings, bool HasEmployeesFile = false);
 
 /// <summary>Привязка строки матрицы: дисциплина плана или «Не учитывать» (<paramref name="Ignore"/>).</summary>
 public record MatrixRowRequest(Guid? DisciplineId, bool Ignore = false);

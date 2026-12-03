@@ -36,6 +36,7 @@ public sealed record SectionSaveOutcome(
 public sealed class DocumentSaveSession
 {
     public const string TakenByReviewer = "Документ взят на проверку методистом";
+    public const string StatusForced = "Статус документа изменён администратором";
 
     public int Version { get; private set; }
     public string Status { get; private set; } = "";
@@ -83,10 +84,10 @@ public sealed class DocumentSaveSession
 
     public bool TryMarkConflict(HttpResponseMessage response, DocumentProblem? problem)
     {
-        if (response.StatusCode != HttpStatusCode.Conflict || problem?.Title is not ("Конфликт версий" or TakenByReviewer))
+        if (response.StatusCode != HttpStatusCode.Conflict || problem?.Title is not ("Конфликт версий" or TakenByReviewer or StatusForced))
             return false;
         Conflict = true;
-        ConflictTitle = problem.Title == TakenByReviewer ? $"{TakenByReviewer}." : null;
+        ConflictTitle = problem.Title is TakenByReviewer or StatusForced ? $"{problem.Title}." : null;
         return true;
     }
 

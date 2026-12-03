@@ -81,7 +81,10 @@ public class ImportsApiTests(DatabaseFixture app)
 
         var response = await (await MethodistClientAsync()).PostAsync("/api/imports", Form(files));
 
-        await AssertRejectedAsync(response, "matrix");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<Microsoft.AspNetCore.Mvc.ValidationProblemDetails>();
+        Assert.Equal("Один и тот же файл загружен в поля «Список компетенций», «Матрица компетенций».",
+            Assert.Single(problem!.Errors["matrix"]));
     }
 
     [Fact]

@@ -84,9 +84,10 @@ public static class AuditDescriber
                 if (Guid.TryParse(s?["signatory"]?.ToString(), out var id)) yield return id;
     }
 
-    public static HistoryEntry Describe(AuditLogEntry a, JsonNode? p, Func<Guid?, string?> nameOf)
+    public static HistoryEntry Describe(AuditLogEntry a, JsonNode? p, Func<Guid?, string?> nameOf, Func<string, string?>? placeTitle = null)
     {
         string? Text(string key) => p?[key]?.ToString();
+        string Place(string? path) => (placeTitle is null ? path : placeTitle(path ?? "")) ?? "Поле учебного плана";
         string Roles(string key) => p?[key] is JsonArray roles && roles.Count > 0
             ? string.Join(", ", roles.OfType<JsonValue>().Select(r => AppRoles.Title(r.ToString()))) : "—";
         string Person(string key) => Guid.TryParse(Text(key), out var id) ? nameOf(id) ?? "не найден в справочнике" : "не назначен";
@@ -112,7 +113,7 @@ public static class AuditDescriber
             AuditEvents.DocumentDeleted => Entry(details: $"Статус перед удалением: {StatusOrDash(Text("status"))}"),
             AuditEvents.DocumentTransferred => Entry(comment: Text("reason"),
                 details: $"Прежний автор: {Person("from")}; новый автор: {Person("to")}"),
-            AuditEvents.PlanFieldCorrected => Entry(details: $"{Text("path")}: было «{Text("before")}», стало «{Text("after")}»"),
+            AuditEvents.PlanFieldCorrected => Entry(details: $"{Place(Text("path"))}: было «{Text("before")}», стало «{Text("after")}»"),
             AuditEvents.ApprovalStarted => Entry(details: Seats(p, nameOf)),
             AuditEvents.SignatureApproved => Entry(details: $"Место: {Seat(Text("role"))}"),
             // Причина отказа — в переходе «Возврат с согласования»; в истории документа она не повторяется.

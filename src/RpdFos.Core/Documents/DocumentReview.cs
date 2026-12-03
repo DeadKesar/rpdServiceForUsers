@@ -59,17 +59,22 @@ public sealed class DocumentReview(
         return null;
     }
 
-    /// <summary>
-    /// Документ на проверку взял методист: последний переход в «На проверке» — из статуса автора и сделан не автором.
-    /// По нему автору, у которого документ был открыт, — понятный отказ, а не «нельзя изменить» (этап 6, A1).
-    /// Возврат с согласования — тоже переход не автора, но из «На согласовании»: это не «взят методистом».
-    /// </summary>
-    public async Task<bool> TakenByReviewerAsync(Document document, CancellationToken ct = default)
+    public enum AuthorStatusChange { TakenByReviewer, Forced }
+
+    /// <summary>Причина отказа автору, если статус открытого документа успел измениться.</summary>
+    public async Task<AuthorStatusChange?> LatestAuthorStatusChangeAsync(Document document, CancellationToken ct = default)
     {
-        if (document.Status != DocumentStatuses.UnderReview) return false;
-        var last = await db.DocumentStatusHistory.Where(h => h.DocumentId == document.Id && h.ToStatus == DocumentStatuses.UnderReview)
-            .OrderByDescending(h => h.ChangedAt).Select(h => new { h.FromStatus, h.ChangedBy }).FirstOrDefaultAsync(ct);
-        return last is { FromStatus: { } from } && DocumentTransitions.CanTakeForReview(from) && last.ChangedBy != document.AuthorId;
+        var last = await db.DocumentStatusHistory.Where(h => h.DocumentId == document.Id && h.ToStatus == document.Status)
+            .OrderByDescending(h => h.ChangedAt).Select(h => new { h.FromStatus, h.ChangedBy, h.ChangedAt }).FirstOrDefaultAsync(ct);
+        if (last is null) return null;
+
+        if (await db.AuditLog.AnyAsync(a => a.EntityType == AuditEntities.Document && a.EntityId == document.Id &&
+                a.EventType == AuditEvents.StatusForced && a.OccurredAt == last.ChangedAt && a.UserId == last.ChangedBy, ct))
+            return AuthorStatusChange.Forced;
+
+        return document.Status == DocumentStatuses.UnderReview && last.FromStatus is { } from &&
+            DocumentTransitions.CanTakeForReview(from) && last.ChangedBy != document.AuthorId
+            ? AuthorStatusChange.TakenByReviewer : null;
     }
 
     /// <summary>Возврат на доработку — только при неразрешённых замечаниях (FR-REV-03).</summary>

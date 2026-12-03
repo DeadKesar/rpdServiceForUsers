@@ -82,6 +82,24 @@ public static class SchemaInspector
         return node;
     }
 
+    /// <summary>Подпись места с разделом, вложенными полями и номерами записей.</summary>
+    public static string? PlaceTitle(JsonElement schema, string pointer, Func<string, JsonElement?> resolve)
+    {
+        var path = "";
+        var titles = new List<string>();
+        foreach (var segment in pointer.TrimStart('/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            path += "/" + segment;
+            if (SubschemaAt(schema, path, resolve) is not { ValueKind: JsonValueKind.Object } field) break;
+            if (int.TryParse(segment, out var index))
+                titles.Add($"№ {index + 1}");
+            else if (field.TryGetProperty("title", out var title) && title.GetString() is { Length: > 0 } text)
+                titles.Add(text);
+        }
+
+        return titles.Count == 0 ? null : string.Join(" → ", titles);
+    }
+
     /// <summary>
     /// Поля с <c>x-required-for-status</c>: шаблон пути (элемент массива — «*») и статус, при переходе в который
     /// поле обязательно.

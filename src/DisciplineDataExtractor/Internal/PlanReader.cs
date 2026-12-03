@@ -133,7 +133,7 @@ internal sealed partial class PlanReader(SourceFile file, IssueLog log)
 
         if (code is null) log.Error(F, TitleSheet, null, "Не найден код направления подготовки");
         if (name is null) log.Warning(F, TitleSheet, null, "Не найдено наименование направления подготовки");
-        if (profile is null) log.Warning(F, TitleSheet, null, "Не найдена направленность (профиль)");
+        if (profile is null) log.Error(F, TitleSheet, null, "Не найдена направленность (профиль)");
         if (level == EducationLevel.Unknown) log.Error(F, TitleSheet, null, "Не определён уровень образования (квалификация)");
         if (form == StudyForm.Unknown) log.Error(F, TitleSheet, null, "Не определена форма обучения");
         if (year is null) log.Error(F, TitleSheet, null, "Не найден год начала подготовки");

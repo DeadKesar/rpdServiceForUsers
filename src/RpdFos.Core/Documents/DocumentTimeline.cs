@@ -1,7 +1,9 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
 using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
+using RpdFos.Core.DocumentTypes;
 
 namespace RpdFos.Core.Documents;
 
@@ -30,7 +32,7 @@ public sealed record HistoryPage(IReadOnlyList<HistoryEntry> Items, int Total);
 /// склейка двух источников с общим порядком по страницам иначе пропускала бы строки на границах.
 /// </para>
 /// </summary>
-public sealed class DocumentTimeline(AppDbContext db)
+public sealed class DocumentTimeline(AppDbContext db, DocumentTypeRegistry registry)
 {
     public const int DefaultPage = 50, MaxPage = 200;
 
@@ -64,7 +66,13 @@ public sealed class DocumentTimeline(AppDbContext db)
             items.Add(new(h.ChangedAt, "status", code, title, h.ChangedBy, NameOf(h.ChangedBy), StatusTitle(h.FromStatus),
                 DocumentStatuses.Title(h.ToStatus), h.Comment, []));
         }
-        foreach (var (entry, payload) in audits) items.Add(AuditDescriber.Describe(entry, payload, NameOf));
+        var schemaJson = audits.Any(a => a.Entry.EventType == AuditEvents.PlanFieldCorrected)
+            ? await db.DocumentTemplates.Where(t => t.Id == document.TemplateId).Select(t => t.Schema).SingleAsync(ct)
+            : "{}";
+        using var schema = JsonDocument.Parse(schemaJson);
+        string? PlaceTitle(string path) => SchemaInspector.PlaceTitle(schema.RootElement, path, registry.FindSchema);
+
+        foreach (var (entry, payload) in audits) items.Add(AuditDescriber.Describe(entry, payload, NameOf, PlaceTitle));
 
         // OrderBy устойчив: строки одного момента остаются в порядке источников, а после разворота идут от новых к старым.
         var ordered = items.OrderBy(i => i.At).Reverse().ToList();

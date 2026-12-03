@@ -106,8 +106,8 @@ public class DocumentReviewApiTests(DatabaseFixture app)
         var refused = await methodist.PostAsJsonAsync(Url(created, "accept"), new DocumentVersionRequest(version));
         Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
         var refusal = (await refused.Content.ReadFromJsonAsync<ProblemDetails>())!.Detail;
-        Assert.Contains("снимите их", refusal);
-        Assert.Contains("«Разрешено»", refusal);
+        Assert.Contains("«Разрешено» у поля", refusal);
+        Assert.Contains("Если запись удалена, снимите замечание к ней в сводном списке", refusal);
         Assert.Contains("верните документ автору на доработку", refusal);
         version = await ExpectAsync(methodist.PostAsJsonAsync(Url(created, "return"), new ReturnRequest(version, null)), DocumentStatuses.Returned);
 

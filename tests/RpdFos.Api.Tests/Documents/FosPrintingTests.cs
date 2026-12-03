@@ -196,7 +196,7 @@ public class FosPrintingTests
             scale.Elements<TableRow>().Select(r => r.Elements<TableCell>().First().InnerText.Trim()));
         // Составителей нет — бланк шаблона остаётся для ручного заполнения.
         Assert.Contains(paragraphs, p => p.StartsWith("Составитель"));
-        Assert.Contains(result.Report.Unfilled, u => u.Contains("AutofillBankCompilers"));
+        Assert.Contains(result.Report.Unfilled, u => u.Contains("Составители"));
     }
 
     [Fact]
@@ -268,10 +268,10 @@ public class FosPrintingTests
         var line = with.MainDocumentPart!.Document!.Body!.Elements<Paragraph>().First(p => p.InnerText.StartsWith("Составитель("));
         Assert.Equal("Составитель(И.\u00A0И.\u00A0Иванов)", line.InnerText.Trim());
         Assert.NotNull(line.Descendants<TabChar>().FirstOrDefault());
-        Assert.DoesNotContain(withResult.Report.Unfilled, u => u.StartsWith("AutofillDeveloperName"));
+        Assert.DoesNotContain(withResult.Report.Unfilled, u => u.Contains("Составители → № 1 → "));
         // Составителей нет — бланк остаётся для ручного заполнения.
         Assert.Contains(without.MainDocumentPart!.Document!.Body!.Elements<Paragraph>(), p => p.InnerText == "Составитель(Ф.И.О.)");
-        Assert.Contains(withoutResult.Report.Unfilled, u => u.StartsWith("AutofillDeveloperName"));
+        Assert.Contains(withoutResult.Report.Unfilled, u => u.Contains("Составители → № 1 → "));
     }
 
     [Fact]
