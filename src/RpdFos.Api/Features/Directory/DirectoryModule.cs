@@ -80,12 +80,12 @@ public class DirectoryModule : ICarterModule
 
     // Записи справочника: фамилия (начало), категория подписанта, неактивные — по флажку.
     private static async Task<List<DirectoryEntry>> Records(
-        string? surname, string? role, bool? inactive, AppDbContext db, CancellationToken ct)
+        string? surname, string? role, bool? inactive, HttpContext http, AppDbContext db, CancellationToken ct)
     {
         var query = BySurname(db.Employees.AsQueryable(), surname);
         if (inactive != true) query = query.Where(e => e.IsActive);
         if (!string.IsNullOrEmpty(role)) query = query.Where(e => e.SignatoryRole == role);
-        return await DirectoryEntry.ListAsync(query.OrderBy(e => e.ShortName), db, ct);
+        return await DirectoryEntry.ListAsync(query.OrderBy(e => e.ShortName), db, http.User.IsInRole(AppRoles.Admin), ct);
     }
 
     // Для формы: кафедры, институты, направления подготовки и категории подписантов с русскими названиями.
@@ -103,7 +103,7 @@ public class DirectoryModule : ICarterModule
     {
         if (await accounts.FindIdAsync(http.User, ct) is not Guid by) return NoDirectoryRecord();
         var (employee, problem) = await directory.CreateAsync(rq.ToData(), by, ct);
-        return await ResultAsync(employee, problem, db, ct, created: true);
+        return await ResultAsync(employee, problem, http, db, ct, created: true);
     }
 
     private static async Task<IResult> Update(Guid id, EmployeeRequest rq, HttpContext http, AppDbContext db,
@@ -111,7 +111,7 @@ public class DirectoryModule : ICarterModule
     {
         if (await accounts.FindIdAsync(http.User, ct) is not Guid by) return NoDirectoryRecord();
         var (employee, problem) = await directory.UpdateAsync(id, rq.ToData(), by, ct);
-        return await ResultAsync(employee, problem, db, ct);
+        return await ResultAsync(employee, problem, http, db, ct);
     }
 
     private static async Task<IResult> SetActive(Guid id, bool active, HttpContext http, AppDbContext db,
@@ -119,7 +119,7 @@ public class DirectoryModule : ICarterModule
     {
         if (await accounts.FindIdAsync(http.User, ct) is not Guid by) return NoDirectoryRecord();
         var (employee, problem) = await directory.SetActiveAsync(id, active, by, http.User.IsInRole(AppRoles.Admin), ct);
-        return await ResultAsync(employee, problem, db, ct);
+        return await ResultAsync(employee, problem, http, db, ct);
     }
 
     private static async Task<IResult> Replace(Guid id, ReplaceRequest rq, HttpContext http, AppDbContext db,
@@ -127,11 +127,11 @@ public class DirectoryModule : ICarterModule
     {
         if (await accounts.FindIdAsync(http.User, ct) is not Guid by) return NoDirectoryRecord();
         var (employee, problem) = await directory.ReplaceAsync(id, rq.SuccessorId, rq.Newcomer?.ToData(), by, ct);
-        return await ResultAsync(employee, problem, db, ct, save: false);
+        return await ResultAsync(employee, problem, http, db, ct, save: false);
     }
 
     // Сохранить и вернуть запись или отказ: 404, 422 — неверные данные, 409 — конфликт с другой записью.
-    private static async Task<IResult> ResultAsync(Employee? employee, DirectoryProblem? problem, AppDbContext db,
+    private static async Task<IResult> ResultAsync(Employee? employee, DirectoryProblem? problem, HttpContext http, AppDbContext db,
         CancellationToken ct, bool created = false, bool save = true)
     {
         if (problem is not null)
@@ -143,7 +143,8 @@ public class DirectoryModule : ICarterModule
                 _ => StatusCodes.Status422UnprocessableEntity
             }, title: problem.Title, detail: problem.Detail);
         if (save) await db.SaveChangesAsync(ct);
-        var entry = (await DirectoryEntry.ListAsync(db.Employees.Where(e => e.Id == employee!.Id), db, ct)).Single();
+        var entry = (await DirectoryEntry.ListAsync(db.Employees.Where(e => e.Id == employee!.Id), db,
+            http.User.IsInRole(AppRoles.Admin), ct)).Single();
         return created ? Results.Created($"/api/admin/directory/records/{entry.Id}", entry) : Results.Ok(entry);
     }
 
@@ -247,15 +248,17 @@ public record DirectoryPersonItem(Guid Id, string ShortName, string NameForDocum
 public record DirectoryEntry(
     Guid Id, string ShortName, string NameForDocument, string? FullName, string? Email, string? Position, string? AcademicDegree,
     string? OfficialDesignation, string? SignatoryRole, string? SignatoryRoleTitle, Guid? DepartmentId, Guid? InstituteId,
-    string? Unit, string? Account, bool IsActive, List<DirectionItem> Directions)
+    string? Unit, string? Account, bool HasLinkedAccount, bool IsActive, List<DirectionItem> Directions)
 {
-    public static async Task<List<DirectoryEntry>> ListAsync(IQueryable<Employee> query, AppDbContext db, CancellationToken ct) =>
+    public static async Task<List<DirectoryEntry>> ListAsync(
+        IQueryable<Employee> query, AppDbContext db, bool showAccount, CancellationToken ct) =>
         (await query.Select(e => new DirectoryEntry(
-            e.Id, e.ShortName, e.NameForDocument, e.FullName, e.Email, e.Position, e.AcademicDegree, e.OfficialDesignation,
+            e.Id, e.ShortName, e.NameForDocument, e.FullName, showAccount || e.IdentitySubject == null ? e.Email : null,
+            e.Position, e.AcademicDegree, e.OfficialDesignation,
             e.SignatoryRole, null, e.DepartmentId, e.InstituteId,
             db.Departments.Where(d => d.Id == e.DepartmentId).Select(d => d.ShortName).FirstOrDefault()
                 ?? db.Institutes.Where(i => i.Id == e.InstituteId).Select(i => i.ShortName ?? i.Code).FirstOrDefault(),
-            e.IdentitySubject == null ? null : e.Email, e.IsActive,
+            showAccount && e.IdentitySubject != null ? e.Email : null, e.IdentitySubject != null, e.IsActive,
             e.UmkChairDirections.OrderBy(x => x.Direction.Code).ThenBy(x => x.Direction.Name)
                 .Select(x => new DirectionItem(x.DirectionId, x.Direction.Code, x.Direction.Name)).ToList())).ToListAsync(ct))
         .Select(x => x with { SignatoryRoleTitle = x.SignatoryRole is { } r ? SignatoryRoles.Title(r) : null }).ToList();

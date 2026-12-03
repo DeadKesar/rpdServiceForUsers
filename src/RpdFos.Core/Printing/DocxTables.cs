@@ -20,25 +20,25 @@ internal static class DocxTables
         switch (builder)
         {
             case "competences":
-                Competences(table, context, unfilled, bookmark);
+                Competences(table, context, unfilled);
                 break;
             case "laboriousness":
                 Laboriousness(table, context, warnings, unfilled, bookmark);
                 break;
             case "discipline_partition":
-                Partition(table, context, unfilled, bookmark);
+                Partition(table, context, unfilled);
                 break;
             case "discipline_contents":
-                Contents(table, context, unfilled, bookmark);
+                Contents(table, context, unfilled);
                 break;
             case "lab_works" or "practical_classes":
-                Classes(table, builder, context, unfilled, bookmark, stub);
+                Classes(table, builder, context, unfilled, stub);
                 break;
             case "fos_passport_sections":
-                PassportSections(table, context, unfilled, bookmark);
+                PassportSections(table, context, unfilled);
                 break;
             case "fos_passport":
-                Passport(table, context, unfilled, bookmark);
+                Passport(table, context, unfilled);
                 break;
             default:
                 warnings.Add($"Закладка {bookmark}: построитель таблицы «{builder}» ещё не реализован.");
@@ -46,12 +46,15 @@ internal static class DocxTables
         }
     }
 
+    private static string UnfilledTable(PrintContext context, string path) =>
+        $"{context.PlaceTitle(path) ?? "Таблица документа"} — не заполнено";
+
     // Компетенции и выбранные индикаторы: «УК-1. Формулировка» | «УК-1.1. Текст индикатора» по абзацу на индикатор.
-    private static void Competences(Table table, PrintContext context, List<string> unfilled, string bookmark)
+    private static void Competences(Table table, PrintContext context, List<string> unfilled)
     {
         var header = table.Elements<TableRow>().First();
         var competences = Items(context.At("/competences"));
-        if (competences.Count == 0) unfilled.Add($"{bookmark} — компетенции не выбраны");
+        if (competences.Count == 0) unfilled.Add(UnfilledTable(context, "/competences"));
         foreach (var competence in competences)
         {
             var row = DataRow(header);
@@ -122,7 +125,7 @@ internal static class DocxTables
             Append(10, i == columns.Count - 1 ? "" : c.Attestation);
         }
 
-        SelfStudyKinds(rows[9], semesters.Select(s => s.Semester).ToList(), context, unfilled, bookmark);
+        SelfStudyKinds(rows[9], semesters.Select(s => s.Semester).ToList(), context, unfilled);
 
         void Append(int row, string text)
         {
@@ -137,7 +140,7 @@ internal static class DocxTables
     /// шаблона: «- вид разделы (обозначение)» и часы по семестрам и всего. Видов нет — строка остаётся пустой
     /// для ручного заполнения.
     /// </summary>
-    private static void SelfStudyKinds(TableRow hint, List<int> semesters, PrintContext context, List<string> unfilled, string bookmark)
+    private static void SelfStudyKinds(TableRow hint, List<int> semesters, PrintContext context, List<string> unfilled)
     {
         var kinds = Items(context.At("/hours_distribution/self_study_kinds"))
             .Select(k => (Label: SelfStudyLabel(k), Hours: KindHours(k)))
@@ -146,7 +149,7 @@ internal static class DocxTables
         if (kinds.Count == 0)
         {
             SetCell(hint.Elements<TableCell>().First(), [""], bold: false, JustificationValues.Left);
-            unfilled.Add($"{bookmark} — виды самостоятельной работы не заполнены");
+            unfilled.Add(UnfilledTable(context, "/hours_distribution/self_study_kinds"));
             return;
         }
 
@@ -203,12 +206,12 @@ internal static class DocxTables
     /// дисциплины одного семестра относятся к нему; у дисциплины нескольких семестров (шаблоны до этапа 5.2) —
     /// одной группой без номера семестра.
     /// </summary>
-    private static void Partition(Table table, PrintContext context, List<string> unfilled, string bookmark)
+    private static void Partition(Table table, PrintContext context, List<string> unfilled)
     {
         var rows = table.Elements<TableRow>().ToList();
         var prototype = rows[Math.Min(2, rows.Count - 1)];
         var topics = Items(context.At("/thematic_plan"));
-        if (topics.Count == 0) unfilled.Add($"{bookmark} — тематический план не заполнен");
+        if (topics.Count == 0) unfilled.Add(UnfilledTable(context, "/thematic_plan"));
         var semesters = context.Semesters;
         var sectioned = HasSectionTitles(topics);
         int? SemesterOf(JsonElement topic) =>
@@ -286,14 +289,14 @@ internal static class DocxTables
     }
 
     // Содержание разделов (3.2): номер раздела, наименование и содержание — из тематического плана.
-    private static void Contents(Table table, PrintContext context, List<string> unfilled, string bookmark)
+    private static void Contents(Table table, PrintContext context, List<string> unfilled)
     {
         var rows = table.Elements<TableRow>().ToList();
         var prototype = rows.Count > 1 ? rows[1] : rows[0];
         foreach (var sample in rows.Skip(1)) sample.Remove();
 
         var topics = Items(context.At("/thematic_plan"));
-        if (topics.Count == 0) unfilled.Add($"{bookmark} — тематический план не заполнен");
+        if (topics.Count == 0) unfilled.Add(UnfilledTable(context, "/thematic_plan"));
         if (HasSectionTitles(topics))
         {
             // Этап 8, A12: строка — раздел с наименованием (табл. 3.2 Положения), содержание — по абзацу на тему раздела.
@@ -339,9 +342,10 @@ internal static class DocxTables
         ?? string.Join(", ", section.Select(t => Text(t, "topic_title")?.Trim()).Where(t => !string.IsNullOrEmpty(t)).Distinct());
 
     // Лабораторные работы и практические занятия: № | № раздела | тема | часы | форма контроля; затем «Итого».
-    private static void Classes(Table table, string section, PrintContext context, List<string> unfilled, string bookmark, string? ownStub)
+    private static void Classes(Table table, string section, PrintContext context, List<string> unfilled, string? ownStub)
     {
-        if (context.Stub($"/{section}") is { } sectionStub)
+        var path = $"/{section}";
+        if (context.Stub(path) is { } sectionStub)
         {
             var stub = ownStub ?? sectionStub;
             var paragraph = new Paragraph(new Run(PlainRun(table), new Text(stub) { Space = SpaceProcessingModeValues.Preserve }));
@@ -356,8 +360,8 @@ internal static class DocxTables
         var prototype = rows.Count > 1 ? rows[1] : rows[0];
         foreach (var sample in rows.Skip(1)) sample.Remove();
 
-        var items = Items(context.At($"/{section}"));
-        if (items.Count == 0) unfilled.Add($"{bookmark} — раздел {section} не заполнен");
+        var items = Items(context.At(path));
+        if (items.Count == 0) unfilled.Add(UnfilledTable(context, path));
         foreach (var item in items)
             Add(false, NumberOrText(item, "number"), Number(item, "section_number"), Text(item, "title") ?? "", Number(item, "hours"),
                 Text(item, "control_form") ?? "");
@@ -374,7 +378,7 @@ internal static class DocxTables
     }
 
     // Таблица 1 паспорта ФОС: две строки шапки остаются, строки-образцы шаблона заменяются разделами паспорта.
-    private static void PassportSections(Table table, PrintContext context, List<string> unfilled, string bookmark)
+    private static void PassportSections(Table table, PrintContext context, List<string> unfilled)
     {
         var rows = table.Elements<TableRow>().ToList();
         var prototype = rows.Count > 2 ? rows[2] : rows[^1];
@@ -382,7 +386,7 @@ internal static class DocxTables
         foreach (var sample in rows.Skip(2)) sample.Remove();
 
         var sections = FosPrint.SectionRows(context);
-        if (sections.Count == 0) unfilled.Add($"{bookmark} — разделы паспорта не заполнены");
+        if (sections.Count == 0) unfilled.Add(UnfilledTable(context, "/passport/sections"));
         foreach (var section in sections)
         {
             var row = (TableRow)data.CloneNode(true);
@@ -395,11 +399,11 @@ internal static class DocxTables
     }
 
     // Таблица 2 паспорта ФОС: строка на индикатор; компетенция стоит в объединённой ячейке на свои индикаторы.
-    private static void Passport(Table table, PrintContext context, List<string> unfilled, string bookmark)
+    private static void Passport(Table table, PrintContext context, List<string> unfilled)
     {
         var header = table.Elements<TableRow>().First();
         var rows = FosPrint.PassportRows(context);
-        if (rows.Count == 0) unfilled.Add($"{bookmark} — паспорт: индикаторы не заполнены");
+        if (rows.Count == 0) unfilled.Add(UnfilledTable(context, "/passport/indicators"));
         string? previous = null;
         foreach (var item in rows)
         {

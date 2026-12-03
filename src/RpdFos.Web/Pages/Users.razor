@@ -91,21 +91,21 @@
 
 <h2 class="h4 mt-4">Новый пользователь</h2>
 
-<EditForm Model="model" OnValidSubmit='() => operation.RunAsync("Создание пользователя…", CreateAsync)' style="max-width: 720px">
+<EditForm Model="model" OnValidSubmit='() => operation.RunAsync("Создание пользователя…", CreateAsync)' autocomplete="off" style="max-width: 720px">
     <DataAnnotationsValidator />
     <ValidationSummary />
 
     <div class="mb-2">
-        <label class="form-label">Email</label>
-        <InputText class="form-control" @bind-Value="model.Email" />
+        <label class="form-label" for="new-user-email">Email</label>
+        <InputText class="form-control" id="new-user-email" type="email" autocomplete="off" @bind-Value="model.Email" />
     </div>
     <div class="mb-2">
         <label class="form-label">ФИО полностью</label>
         <InputText class="form-control" @bind-Value="model.FullName" />
     </div>
     <div class="mb-2">
-        <label class="form-label">Временный пароль (необязательно; при первом входе человек задаст свой)</label>
-        <InputText class="form-control" type="password" @bind-Value="model.Password" />
+        <label class="form-label" for="new-user-password">Временный пароль (необязательно; при первом входе человек задаст свой)</label>
+        <InputText class="form-control" id="new-user-password" type="password" autocomplete="new-password" @bind-Value="model.Password" />
     </div>
     <fieldset class="mb-3">
         <legend class="form-label">Роли</legend>

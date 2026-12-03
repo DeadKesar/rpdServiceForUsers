@@ -110,11 +110,14 @@
                     <label class="form-label small mb-0">Учёная степень</label>
                     <input class="form-control form-control-sm" @bind="editing.AcademicDegree" />
                 </div>
-                <div class="col-md-4">
-                    <label class="form-label small mb-0">Email</label>
-                    <input class="form-control form-control-sm" @bind="editing.Email" disabled="@(editing.Account is not null)"
-                           title="@(editing.Account is null ? null : "Связана с учётной записью: email — адрес входа")" />
-                </div>
+                @if (isAdmin || !editing.HasLinkedAccount)
+                {
+                    <div class="col-md-4">
+                        <label class="form-label small mb-0">Email</label>
+                        <input class="form-control form-control-sm" @bind="editing.Email" disabled="@editing.HasLinkedAccount"
+                               title="@(editing.HasLinkedAccount ? "Связана с учётной записью: email — адрес входа" : null)" />
+                    </div>
+                }
                 <div class="col-md-6">
                     <label class="form-label small mb-0">Официальное название (место)</label>
                     <input class="form-control form-control-sm" @bind="editing.OfficialDesignation" />
@@ -254,7 +257,12 @@ else
             <thead>
                 <tr>
                     <th>Фамилия И. О.</th><th>Подпись в документах</th><th>Должность</th><th>Официальное название</th>
-                    <th>Кафедра / институт / направления</th><th>Категория подписанта</th><th>Учётная запись</th><th>Активна</th><th></th>
+                    <th>Кафедра / институт / направления</th><th>Категория подписанта</th>
+                    @if (isAdmin)
+                    {
+                        <th>Учётная запись</th>
+                    }
+                    <th>Активна</th><th></th>
                 </tr>
             </thead>
             <tbody>
@@ -286,7 +294,10 @@ else
                             }
                         </td>
                         <td>@e.SignatoryRoleTitle</td>
-                        <td>@e.Account</td>
+                        @if (isAdmin)
+                        {
+                            <td>@e.Account</td>
+                        }
                         <td>@(e.IsActive ? "да" : "нет")</td>
                         <td class="text-nowrap">
                             <button class="btn btn-link btn-sm p-0 me-2" @onclick="() => StartEdit(e)">Изменить</button>
@@ -294,7 +305,7 @@ else
                             {
                                 <button class="btn btn-link btn-sm p-0 me-2" @onclick="() => StartReplace(e)">Сменить сотрудника</button>
                             }
-                            @if (isAdmin || e.Account is null)
+                            @if (isAdmin || !e.HasLinkedAccount)
                             {
                                 <button class="btn btn-link btn-sm p-0" @onclick="() => SetActiveAsync(e, !e.IsActive)">
                                     @(e.IsActive ? "Деактивировать" : "Вернуть")
@@ -392,7 +403,7 @@ else
         Id = e.Id, ShortName = e.ShortName, NameForDocument = e.NameForDocument, FullName = e.FullName, Email = e.Email,
         Position = e.Position, AcademicDegree = e.AcademicDegree, OfficialDesignation = e.OfficialDesignation,
         SignatoryRole = e.SignatoryRole ?? "", DepartmentId = e.DepartmentId?.ToString() ?? "", InstituteId = e.InstituteId?.ToString() ?? "",
-        DirectionIds = e.Directions.Select(d => d.Id).ToHashSet(), Account = e.Account
+        DirectionIds = e.Directions.Select(d => d.Id).ToHashSet(), HasLinkedAccount = e.HasLinkedAccount
     }, null, null);
 
     private void StartReplace(Entry e) => (replacing, editing, newcomer, successorId, newcomerShort, newcomerFull, message) =
@@ -544,7 +555,7 @@ else
         public string DepartmentId { get; set; } = "";
         public string InstituteId { get; set; } = "";
         public HashSet<Guid> DirectionIds { get; init; } = [];
-        public string? Account { get; set; }
+        public bool HasLinkedAccount { get; set; }
 
         public void SetDirection(Guid id, bool selected)
         {
@@ -556,7 +567,7 @@ else
     private sealed record Entry(
         Guid Id, string ShortName, string NameForDocument, string? FullName, string? Email, string? Position, string? AcademicDegree,
         string? OfficialDesignation, string? SignatoryRole, string? SignatoryRoleTitle, Guid? DepartmentId, Guid? InstituteId,
-        string? Unit, string? Account, bool IsActive, List<DirectionItem> Directions);
+        string? Unit, string? Account, bool HasLinkedAccount, bool IsActive, List<DirectionItem> Directions);
 
     private sealed record UnitItem(Guid Id, string Name, string ShortName);
     private sealed record DirectionItem(Guid Id, string Code, string Name);

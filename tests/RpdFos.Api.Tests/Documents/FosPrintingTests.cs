@@ -202,13 +202,15 @@ public class FosPrintingTests
     [Fact]
     public void Document_without_bank_has_no_bank_sections_and_still_ends_with_scale()
     {
-        var (docx, _) = Print(new { title_page = new { discipline_name = "Моделирование систем" }, task_bank = Array.Empty<object>() });
+        var (docx, result) = Print(new { title_page = new { discipline_name = "Моделирование систем" }, task_bank = Array.Empty<object>() });
         var text = docx.MainDocumentPart!.Document!.Body!.InnerText;
 
         Assert.DoesNotContain("Комплект", text);
         Assert.DoesNotContain("Вопросы для подготовки", text);
         Assert.Contains("Критерии формирования оценок", text);
         Assert.DoesNotContain("Autofill", text);
+        Assert.Contains("Паспорт ФОС → Разделы дисциплины, компетенции и задания — не заполнено", result.Report.Unfilled);
+        Assert.Contains("Паспорт ФОС → Компетенции, индикаторы, разделы РПД и задания — не заполнено", result.Report.Unfilled);
     }
 
     [Fact]

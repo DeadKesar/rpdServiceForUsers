@@ -159,13 +159,35 @@ public class DirectoryAdminApiTests(DatabaseFixture app)
         var record = (await created.Content.ReadFromJsonAsync<DirectoryEntry>())!;
         var department = await DepartmentAsync();
         var changes = data with { FullName = "Сотрудник Семён Сергеевич", DepartmentId = department.Id,
-            Position = "Профессор", AcademicDegree = "Доктор наук" };
+            Position = "Профессор", AcademicDegree = "Доктор наук", Email = $"directory-{Guid.NewGuid():N}@example.test" };
         var edited = await methodist.PutAsJsonAsync($"{Records}/{record.Id}", changes);
         Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
         var list = await methodist.GetFromJsonAsync<List<DirectoryEntry>>(Records);
         var item = Assert.Single(list!, e => e.Id == record.Id);
         Assert.Equal((changes.FullName, changes.DepartmentId, changes.Position, changes.AcademicDegree),
             (item.FullName, item.DepartmentId, item.Position, item.AcademicDegree));
+        Assert.Equal(changes.Email, item.Email);
+        Assert.False(item.HasLinkedAccount);
+
+        var linkedItem = Assert.Single(list!, e => e.Id == linked.Id);
+        Assert.True(linkedItem.HasLinkedAccount);
+        Assert.Null(linkedItem.Email);
+        Assert.Null(linkedItem.Account);
+        var linkedChanges = Request(linked.ShortName, null, null, linked.DepartmentId) with { Position = "Доцент" };
+        var linkedEdit = await methodist.PutAsJsonAsync($"{Records}/{linked.Id}", linkedChanges);
+        Assert.Equal(HttpStatusCode.OK, linkedEdit.StatusCode);
+        var linkedEdited = (await linkedEdit.Content.ReadFromJsonAsync<DirectoryEntry>())!;
+        Assert.Equal(linkedChanges.Position, linkedEdited.Position);
+        Assert.Null(linkedEdited.Email);
+        Assert.Null(linkedEdited.Account);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await methodist.PutAsJsonAsync($"{Records}/{linked.Id}",
+            linkedChanges with { Email = "other@example.test" })).StatusCode);
+
+        var (admin, _) = await DocumentData.UserAsync(app, AppRoles.Admin);
+        var adminList = await admin.GetFromJsonAsync<List<DirectoryEntry>>(Records);
+        var adminLinked = Assert.Single(adminList!, e => e.Id == linked.Id);
+        Assert.NotNull(linked.Email);
+        Assert.Equal((linked.Email, linked.Email), (adminLinked.Email, adminLinked.Account));
 
         Assert.Equal(HttpStatusCode.OK, (await methodist.PostAsync($"{Records}/{record.Id}/deactivate", null)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await methodist.PostAsync($"{Records}/{linked.Id}/deactivate", null)).StatusCode);

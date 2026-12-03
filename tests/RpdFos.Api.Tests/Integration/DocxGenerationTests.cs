@@ -211,6 +211,19 @@ public class DocxGenerationTests(DatabaseFixture app)
     }
 
     [Fact]
+    public async Task Report_names_empty_rpd_tables_by_their_schema_titles()
+    {
+        var (client, _) = await DocumentData.UserAsync(app);
+        var document = await DocumentData.CreateAsync(app, client, (await DocumentData.PublishedTemplateAsync(app)).Id, "Б1.О.01");
+
+        var item = await PrintAsync(client, document);
+
+        Assert.Contains("Распределение часов по семестрам → Виды самостоятельной работы — не заполнено", item.Unfilled);
+        Assert.Equal(2, item.Unfilled.Count(u => u == "Тематический план — не заполнено"));
+        Assert.Contains("Практические занятия (семинары) — не заполнено", item.Unfilled);
+    }
+
+    [Fact]
     public async Task Sections_not_in_plan_get_standard_wording()
     {
         // Б1.О.01: лекции и практика — лабораторных по плану нет.

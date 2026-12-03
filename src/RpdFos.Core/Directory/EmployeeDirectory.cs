@@ -172,11 +172,12 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
     {
         if (Validate(data) is { } invalid) return invalid;
         var email = Trim(data.Email);
-        if (email is not null && await db.Employees.AnyAsync(e => e.Email == email && e.Id != employee.Id, ct))
-            return new(DirectoryProblemKind.Conflict, "Email уже в справочнике", $"Email {email} уже у другой записи справочника.");
-        if (employee.IdentitySubject is not null && email != employee.Email)
+        // Связанный адрес не приходит от методиста и сохраняется вместе с учётной записью.
+        if (employee.IdentitySubject is not null && email is not null && email != employee.Email)
             return new(DirectoryProblemKind.Invalid, "Email учётной записи не меняется здесь",
                 "Запись связана с учётной записью: её email — адрес входа.");
+        if (employee.IdentitySubject is null && email is not null && await db.Employees.AnyAsync(e => e.Email == email && e.Id != employee.Id, ct))
+            return new(DirectoryProblemKind.Conflict, "Email уже в справочнике", $"Email {email} уже у другой записи справочника.");
         if (data.DepartmentId is Guid d && !await db.Departments.AnyAsync(x => x.Id == d, ct) ||
             data.InstituteId is Guid i && !await db.Institutes.AnyAsync(x => x.Id == i, ct))
             return new(DirectoryProblemKind.Invalid, "Подразделение не найдено", "Кафедра или институт отсутствуют в справочнике.");
