@@ -26,7 +26,10 @@ public static class AuditDescriber
         AuditEvents.RpdSnapshotRefreshed, AuditEvents.BankRenumbered, AuditEvents.ApprovalStarted, AuditEvents.SignatureApproved,
         AuditEvents.SignatureRejected, AuditEvents.SignatoryAssigned, AuditEvents.DisciplineAssigned, AuditEvents.DisciplineUnassigned,
         AuditEvents.EmployeeCreated, AuditEvents.EmployeeUpdated, AuditEvents.EmployeeDeactivated, AuditEvents.EmployeeReactivated,
-        AuditEvents.EmployeeReplaced, AuditEvents.DepartmentUpdated, AuditEvents.MatrixRowLinked, AuditEvents.MatrixRowUnlinked
+        AuditEvents.EmployeeReplaced, AuditEvents.DepartmentUpdated, AuditEvents.MatrixRowLinked, AuditEvents.MatrixRowUnlinked,
+        AuditEvents.AccountCreated, AuditEvents.RolesChanged, AuditEvents.TemporaryPasswordSet, AuditEvents.InvitationSent,
+        AuditEvents.AccountDisabled, AuditEvents.AccountEnabled, AuditEvents.EmailChanged, AuditEvents.TemplatePublished,
+        AuditEvents.TemplateArchived, AuditEvents.TemplateDeleted, AuditEvents.TemplateRevisionCreated, AuditEvents.ImportStarted
     ];
 
     public static string Title(string eventType) => eventType switch
@@ -55,6 +58,18 @@ public static class AuditDescriber
         AuditEvents.DepartmentUpdated => "Исправлено название кафедры",
         AuditEvents.MatrixRowLinked => "Строка матрицы привязана к дисциплине",
         AuditEvents.MatrixRowUnlinked => "Привязка строки матрицы отменена",
+        AuditEvents.AccountCreated => "Создана учётная запись",
+        AuditEvents.RolesChanged => "Изменены роли учётной записи",
+        AuditEvents.TemporaryPasswordSet => "Задан временный пароль",
+        AuditEvents.InvitationSent => "Отправлено приглашение",
+        AuditEvents.AccountDisabled => "Учётная запись отключена",
+        AuditEvents.AccountEnabled => "Учётная запись включена",
+        AuditEvents.EmailChanged => "Изменён email учётной записи",
+        AuditEvents.TemplatePublished => "Шаблон опубликован",
+        AuditEvents.TemplateArchived => "Шаблон отправлен в архив",
+        AuditEvents.TemplateDeleted => "Шаблон удалён",
+        AuditEvents.TemplateRevisionCreated => "Создана новая редакция шаблона",
+        AuditEvents.ImportStarted => "Запущен импорт данных",
         _ => eventType
     };
 
@@ -72,6 +87,8 @@ public static class AuditDescriber
     public static HistoryEntry Describe(AuditLogEntry a, JsonNode? p, Func<Guid?, string?> nameOf)
     {
         string? Text(string key) => p?[key]?.ToString();
+        string Roles(string key) => p?[key] is JsonArray roles && roles.Count > 0
+            ? string.Join(", ", roles.OfType<JsonValue>().Select(r => AppRoles.Title(r.ToString()))) : "—";
         string Person(string key) => Guid.TryParse(Text(key), out var id) ? nameOf(id) ?? "не найден в справочнике" : "не назначен";
         string Seat(string? role) => role is null ? "место" : SignatoryRoles.Title(role);
 
@@ -81,6 +98,13 @@ public static class AuditDescriber
 
         return a.EventType switch
         {
+            AuditEvents.AccountCreated => Entry(details: $"Роли: {Roles("roles")}"),
+            AuditEvents.RolesChanged => Entry(details: $"Роли: {Roles("before")} → {Roles("after")}"),
+            AuditEvents.EmailChanged => Entry(details: $"Email: {Text("before")} → {Text("after")}"),
+            AuditEvents.TemplatePublished or AuditEvents.TemplateArchived or AuditEvents.TemplateDeleted
+                or AuditEvents.TemplateRevisionCreated => Entry(details: $"Редакция: {Text("revision")}"),
+            AuditEvents.ImportStarted => Entry(details: p?["files"] is JsonArray files
+                ? files.OfType<JsonValue>().Select(f => f.ToString()).ToArray() : []),
             AuditEvents.ReturnedForCorrection => Entry(from: Text("from"), to: Text("to"), comment: Text("comment")),
             AuditEvents.StatusForced => Entry(from: Text("from"), to: Text("to"), comment: Text("comment"),
                 details: p?["approval_interrupted"]?.GetValue<bool>() == true ? ["Круг согласования прерван"] : []),

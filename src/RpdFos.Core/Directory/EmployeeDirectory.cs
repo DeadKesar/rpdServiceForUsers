@@ -11,7 +11,7 @@ public sealed record EmployeeData(
     string ShortName, string? NameForDocument, string? FullName, string? Email, string? Position, string? AcademicDegree,
     string? OfficialDesignation, string? SignatoryRole, Guid? DepartmentId, Guid? InstituteId, Guid[]? DirectionIds = null);
 
-public enum DirectoryProblemKind { NotFound, Invalid, Conflict }
+public enum DirectoryProblemKind { NotFound, Invalid, Conflict, Forbidden }
 
 /// <summary>Отказ: что не так (422 — неверные данные, 409 — конфликт с другой записью) и понятный текст.</summary>
 public sealed record DirectoryProblem(DirectoryProblemKind Kind, string Title, string Detail);
@@ -83,10 +83,15 @@ public sealed class EmployeeDirectory(AppDbContext db, TimeProvider clock)
     }
 
     /// <summary>Деактивировать (<paramref name="active"/> = false) или вернуть запись: возвращённая — по тем же правилам места.</summary>
-    public async Task<(Employee? Employee, DirectoryProblem? Problem)> SetActiveAsync(Guid id, bool active, Guid by, CancellationToken ct)
+    public async Task<(Employee? Employee, DirectoryProblem? Problem)> SetActiveAsync(
+        Guid id, bool active, Guid by, bool canManageAccounts, CancellationToken ct)
     {
         var employee = await EmployeesWithDirections.SingleOrDefaultAsync(e => e.Id == id, ct);
         if (employee is null) return (null, NotFound());
+        // Неактивная запись не определяется по токену при работе в системе.
+        if (employee.IdentitySubject is not null && !canManageAccounts)
+            return (null, new(DirectoryProblemKind.Forbidden, "Запись связана с учётной записью",
+                "Изменить активность такой записи может администратор."));
         if (employee.IsActive == active) return (employee, null);
         var before = Snapshot(employee);
         if (active && await ConflictAsync(employee.Id, employee.OfficialDesignation, employee.SignatoryRole, employee.DepartmentId,

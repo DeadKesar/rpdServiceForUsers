@@ -25,6 +25,7 @@ public static class AccountsRegistration
         services.AddScoped<PasswordLinks>();
         services.AddScoped<AccountPasswords>();
         services.AddScoped<EmailChanges>();
+        services.AddScoped<AccountAudit>();
         return identity
             .AddTokenProvider<InvitationTokenProvider>(InvitationTokenProvider.ProviderName)
             .AddErrorDescriber<RussianIdentityErrorDescriber>();

@@ -75,6 +75,8 @@ public sealed class HelpTests(WebApplicationFactory<Program> factory) : IClassFi
     [InlineData("documents/not-a-guid", "teacher", "/help/teacher#purpose")]   // такой страницы нет
     [InlineData("templates", "teacher", "/help/teacher#roles")]
     [InlineData("templates", "methodist", "/help/methodist#templates-list")]
+    [InlineData("directory", "methodist", "/help/methodist#employees")]
+    [InlineData("directory", "admin", "/help/sysadmin#admin-employees")]
     [InlineData("users", "admin", "/help/sysadmin#admin-users")]
     [InlineData("/account/login?ReturnUrl=%2Fconnect", null, "/help/teacher#login")] // регистр и запрос не мешают
     public void Section_depends_on_page_and_role(string path, string? role, string url) =>

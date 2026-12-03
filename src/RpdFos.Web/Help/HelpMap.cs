@@ -45,7 +45,7 @@ public static class HelpMap
         ["/assignments"] = [Others(Methodist, "assignments")],
         ["/imports"] = [Others(Methodist, "import")],
         ["/users"] = [Others(Sysadmin, "admin-users")],
-        ["/directory"] = [Others(Sysadmin, "admin-employees")],
+        ["/directory"] = [For("admin", Sysadmin, "admin-employees"), For("methodist", Methodist, "employees"), Others(Teacher, "roles")],
         ["/departments"] = [Others(Sysadmin, "admin-departments")],
         ["/audit"] = [Others(Sysadmin, "admin-audit")],
         ["/profile"] = [Others(Teacher, "profile")],

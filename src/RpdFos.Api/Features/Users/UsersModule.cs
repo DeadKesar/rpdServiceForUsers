@@ -48,11 +48,13 @@ public class UsersModule : ICarterModule
         g.MapPost("/{id:guid}/password", SetPassword);
         g.MapPost("/{id:guid}/invitation", SendInvitation);
         g.MapPut("/{id:guid}/roles", SetRoles);
-        g.MapPost("/{id:guid}/deactivate", (Guid id, HttpContext http, UserManager<AppUser> users) => SetEnabled(id, false, http, users));
-        g.MapPost("/{id:guid}/activate", (Guid id, HttpContext http, UserManager<AppUser> users) => SetEnabled(id, true, http, users));
+        g.MapPost("/{id:guid}/deactivate", (Guid id, HttpContext http, UserManager<AppUser> users, AppDbContext db,
+            AccountAudit audit, CancellationToken ct) => SetEnabled(id, false, http, users, db, audit, ct));
+        g.MapPost("/{id:guid}/activate", (Guid id, HttpContext http, UserManager<AppUser> users, AppDbContext db,
+            AccountAudit audit, CancellationToken ct) => SetEnabled(id, true, http, users, db, audit, ct));
 
         g.MapPost("/", async (CreateUserRequest rq, UserManager<AppUser> users, DirectoryAccounts directory,
-            AppDbContext db, CancellationToken ct) =>
+            HttpContext http, AppDbContext db, AccountAudit audit, CancellationToken ct) =>
         {
             if (RolesProblem(rq.Roles) is { } wrong) return wrong;
             var newRoles = Ordered(rq.Roles!);
@@ -90,6 +92,9 @@ public class UsersModule : ICarterModule
                         title: "Email уже в справочнике", detail: $"Email {rq.Email} уже у другой записи справочника сотрудников.")
                 };
 
+            await audit.WriteAsync(http.User, user.Id, AuditEvents.AccountCreated, new { roles = newRoles }, ct);
+            if (user.MustChangePassword)
+                await audit.WriteAsync(http.User, user.Id, AuditEvents.TemporaryPasswordSet, null, ct);
             await tx.CommitAsync(ct);
             return Results.Created($"/api/admin/users/{user.Id}",
                 new UserItem(user.Id, rq.Email, rq.FullName, newRoles, employee!.Id));
@@ -112,7 +117,7 @@ public class UsersModule : ICarterModule
     /// администратора нельзя. У вошедшего пользователя роли обновятся при следующем входе: они записаны в токене.
     /// </summary>
     private static async Task<IResult> SetRoles(Guid id, RolesRequest rq, HttpContext http, UserManager<AppUser> users, AppDbContext db,
-        CancellationToken ct)
+        AccountAudit audit, CancellationToken ct)
     {
         var user = await users.FindByIdAsync(id.ToString());
         if (user is null) return AccountNotFound();
@@ -125,10 +130,13 @@ public class UsersModule : ICarterModule
         // Снять и добавить — вместе или ничего: учётная запись не останется без ролей.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var current = await users.GetRolesAsync(user);
+        if (current.ToHashSet().SetEquals(wanted)) return Results.Ok(wanted);
+        var before = current.Order(StringComparer.Ordinal).ToArray();
         var removed = await users.RemoveFromRolesAsync(user, current.Except(wanted));
         if (!removed.Succeeded) return ValidationProblem(removed);
         var added = await users.AddToRolesAsync(user, wanted.Except(current));
         if (!added.Succeeded) return ValidationProblem(added);
+        await audit.WriteAsync(http.User, id, AuditEvents.RolesChanged, new { before, after = wanted }, ct);
         await tx.CommitAsync(ct);
         return Results.Ok(wanted);
     }
@@ -137,13 +145,19 @@ public class UsersModule : ICarterModule
     /// «Отправить приглашение» (этап 8, A6): письмо «Задайте пароль» ведёт на страницу «Новый пароль». Ссылка одноразовая,
     /// действует трое суток; повторная отправка допустима. Отключённой записи письма нет.
     /// </summary>
-    private static async Task<IResult> SendInvitation(Guid id, UserManager<AppUser> users, PasswordLinks links, CancellationToken ct)
+    private static async Task<IResult> SendInvitation(Guid id, UserManager<AppUser> users, PasswordLinks links, HttpContext http,
+        AccountAudit audit, CancellationToken ct)
     {
         var user = await users.FindByIdAsync(id.ToString());
         if (user is null) return AccountNotFound();
-        return await links.InviteAsync(user, ct) switch
+        var outcome = await links.InviteAsync(user, ct);
+        if (outcome == LetterResult.Sent)
         {
-            LetterResult.Sent => Results.NoContent(),
+            await audit.WriteAsync(http.User, id, AuditEvents.InvitationSent, null, CancellationToken.None);
+            return Results.NoContent();
+        }
+        return outcome switch
+        {
             LetterResult.MailDisabled => Results.Problem(statusCode: StatusCodes.Status409Conflict,
                 title: "Приглашение не отправлено", detail: "Почта выключена — задайте временный пароль."),
             LetterResult.AccountDisabled => Results.Problem(statusCode: StatusCodes.Status409Conflict,
@@ -162,19 +176,29 @@ public class UsersModule : ICarterModule
     /// Новый временный пароль (этап 5.2): потерянную учётную запись иначе не вернуть. Требования к паролю — как при
     /// создании; счётчик неудачных попыток сбрасывается.
     /// </summary>
-    private static async Task<IResult> SetPassword(Guid id, PasswordRequest rq, UserManager<AppUser> users)
+    private static async Task<IResult> SetPassword(Guid id, PasswordRequest rq, UserManager<AppUser> users, HttpContext http,
+        AppDbContext db, AccountAudit audit, CancellationToken ct)
     {
         var user = await users.FindByIdAsync(id.ToString());
         if (user is null) return AccountNotFound();
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var token = await users.GeneratePasswordResetTokenAsync(user);
         var reset = await users.ResetPasswordAsync(user, token, rq.Password ?? "");
         if (!reset.Succeeded) return ValidationProblem(reset);
-        await users.ResetAccessFailedCountAsync(user);
+        var cleared = await users.ResetAccessFailedCountAsync(user);
+        if (!cleared.Succeeded) return ValidationProblem(cleared);
         // Временная блокировка за неудачные попытки снимается; отключённая администратором — остаётся.
-        if (!user.IsDisabled) await users.SetLockoutEndDateAsync(user, null);
+        if (!user.IsDisabled)
+        {
+            var unlocked = await users.SetLockoutEndDateAsync(user, null);
+            if (!unlocked.Succeeded) return ValidationProblem(unlocked);
+        }
         // Пароль известен администратору, поэтому при первом входе его придётся сменить (этап 8, A7).
         user.MustChangePassword = true;
-        await users.UpdateAsync(user);
+        var updated = await users.UpdateAsync(user);
+        if (!updated.Succeeded) return ValidationProblem(updated);
+        await audit.WriteAsync(http.User, id, AuditEvents.TemporaryPasswordSet, null, ct);
+        await tx.CommitAsync(ct);
         return Results.NoContent();
     }
 
@@ -182,17 +206,24 @@ public class UsersModule : ICarterModule
     /// Отключить или вернуть учётную запись: отключённая не может войти (бессрочная блокировка), действующие сеансы
     /// прерываются сменой штампа безопасности. Запись справочника сотрудников не меняется. Себя отключить нельзя.
     /// </summary>
-    private static async Task<IResult> SetEnabled(Guid id, bool enabled, HttpContext http, UserManager<AppUser> users)
+    private static async Task<IResult> SetEnabled(Guid id, bool enabled, HttpContext http, UserManager<AppUser> users,
+        AppDbContext db, AccountAudit audit, CancellationToken ct)
     {
         var user = await users.FindByIdAsync(id.ToString());
         if (user is null) return AccountNotFound();
         if (!enabled && http.User.FindFirst(DirectoryAccounts.SubjectClaim)?.Value == user.Id.ToString())
             return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Нельзя отключить себя",
                 detail: "Отключить свою учётную запись нельзя: администратор потерял бы доступ.");
-        await users.SetLockoutEnabledAsync(user, true);
-        await users.SetLockoutEndDateAsync(user, enabled ? null : DateTimeOffset.MaxValue);
-        if (enabled) await users.ResetAccessFailedCountAsync(user);
-        else await users.UpdateSecurityStampAsync(user);
+        var wasEnabled = !user.IsDisabled;
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var result = await users.SetLockoutEnabledAsync(user, true);
+        if (result.Succeeded) result = await users.SetLockoutEndDateAsync(user, enabled ? null : DateTimeOffset.MaxValue);
+        if (result.Succeeded)
+            result = enabled ? await users.ResetAccessFailedCountAsync(user) : await users.UpdateSecurityStampAsync(user);
+        if (!result.Succeeded) return ValidationProblem(result);
+        if (wasEnabled != enabled)
+            await audit.WriteAsync(http.User, id, enabled ? AuditEvents.AccountEnabled : AuditEvents.AccountDisabled, null, ct);
+        await tx.CommitAsync(ct);
         return Results.NoContent();
     }
 

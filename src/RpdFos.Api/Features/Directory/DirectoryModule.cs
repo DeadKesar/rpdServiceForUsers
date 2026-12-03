@@ -27,7 +27,9 @@ public class DirectoryModule : ICarterModule
 
     public void AddRoutes(IEndpointRouteBuilder app)
     {
-        var admin = app.MapGroup("/api/admin/directory").WithTags("Directory").RequireAuthorization(Policies.Admin);
+        var directoryGroup = app.MapGroup("/api/admin/directory").WithTags("Directory");
+        var admin = directoryGroup.MapGroup("").RequireAuthorization(Policies.Admin);
+        var editors = directoryGroup.MapGroup("").RequireAuthorization(Policies.MethodistOrAdmin);
 
         admin.MapGet("/", async (string? surname, AppDbContext db, CancellationToken ct) =>
         {
@@ -37,15 +39,15 @@ public class DirectoryModule : ICarterModule
 
         // Страница «Справочник сотрудников» (этап 5.2, S-51): записи, правка, деактивация, смена человека на должности,
         // загрузка файла должностей. Правила — в ядре (EmployeeDirectory, EmployeeImport).
-        admin.MapGet("/records", Records);
-        admin.MapGet("/units", Units);
-        admin.MapPost("/records", Create);
-        admin.MapPut("/records/{id:guid}", Update);
-        admin.MapPost("/records/{id:guid}/deactivate", (Guid id, HttpContext http, AppDbContext db, DirectoryAccounts accounts,
+        editors.MapGet("/records", Records);
+        editors.MapGet("/units", Units);
+        editors.MapPost("/records", Create);
+        editors.MapPut("/records/{id:guid}", Update);
+        editors.MapPost("/records/{id:guid}/deactivate", (Guid id, HttpContext http, AppDbContext db, DirectoryAccounts accounts,
             EmployeeDirectory directory, CancellationToken ct) => SetActive(id, false, http, db, accounts, directory, ct));
-        admin.MapPost("/records/{id:guid}/activate", (Guid id, HttpContext http, AppDbContext db, DirectoryAccounts accounts,
+        editors.MapPost("/records/{id:guid}/activate", (Guid id, HttpContext http, AppDbContext db, DirectoryAccounts accounts,
             EmployeeDirectory directory, CancellationToken ct) => SetActive(id, true, http, db, accounts, directory, ct));
-        admin.MapPost("/records/{id:guid}/replace", Replace);
+        editors.MapPost("/records/{id:guid}/replace", Replace);
         admin.MapPost("/imports", UploadPositions).Accepts<IFormFile>("multipart/form-data");
         admin.MapGet("/imports/last", LastImport);
         admin.MapGet("/imports/{id:guid}", Import);
@@ -115,7 +117,7 @@ public class DirectoryModule : ICarterModule
         DirectoryAccounts accounts, EmployeeDirectory directory, CancellationToken ct)
     {
         if (await accounts.FindIdAsync(http.User, ct) is not Guid by) return NoDirectoryRecord();
-        var (employee, problem) = await directory.SetActiveAsync(id, active, by, ct);
+        var (employee, problem) = await directory.SetActiveAsync(id, active, by, http.User.IsInRole(AppRoles.Admin), ct);
         return await ResultAsync(employee, problem, db, ct);
     }
 
@@ -134,6 +136,7 @@ public class DirectoryModule : ICarterModule
         if (problem is not null)
             return Results.Problem(statusCode: problem.Kind switch
             {
+                DirectoryProblemKind.Forbidden => StatusCodes.Status403Forbidden,
                 DirectoryProblemKind.NotFound => StatusCodes.Status404NotFound,
                 DirectoryProblemKind.Conflict => StatusCodes.Status409Conflict,
                 _ => StatusCodes.Status422UnprocessableEntity
@@ -186,6 +189,7 @@ public class DirectoryModule : ICarterModule
         }
         var run = new DirectoryImport { StartedBy = by, FileId = fileId.Value, StartedAt = now };
         db.DirectoryImports.Add(run);
+        db.AuditLog.Add(AuditLogEntry.ForImport(run.Id, [file.FileName], by, now));
         await db.SaveChangesAsync(ct);
 
         jobs.Enqueue<DirectoryImportJob>(JobQueues.Parsing, job => job.RunAsync(run.Id, CancellationToken.None));

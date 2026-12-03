@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.RegularExpressions;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -10,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using RpdFos.Api.Features.Profile;
 using RpdFos.Core.Data.Entities;
 using RpdFos.Core.Mail;
+using RpdFos.Core.Documents;
 using Xunit;
 
 namespace RpdFos.Api.Tests.Integration;
@@ -113,6 +115,15 @@ public partial class EmailChangeTests(AccountMailDatabaseFixture app)
         Assert.False(await CanLogInAsync(oldEmail, Password));
         Assert.Equal(newEmail, await DirectoryEmailAsync(employee.Id));
         Assert.Equal(0, await RequestCountAsync(accountId));
+        var entry = Assert.Single((await app.CreateClientFor(AppRoles.Admin).GetFromJsonAsync<AuditPage>(
+            $"/api/audit?eventType={AuditEvents.EmailChanged}&userId={employee.Id}"))!.Items);
+        Assert.Equal(accountId, entry.EntityId);
+        Assert.Equal(employee.Id, entry.UserId);
+        await app.WithDbAsync(async db =>
+        {
+            var payload = await db.AuditLog.Where(e => e.Id == entry.Id).Select(e => e.Payload).SingleAsync();
+            Assert.True(JsonNode.DeepEquals(new JsonObject { ["before"] = oldEmail, ["after"] = newEmail }, JsonNode.Parse(payload)));
+        });
         var profile = (await (await client.GetAsync("/api/profile")).Content.ReadFromJsonAsync<ProfileItem>())!;
         Assert.Equal(newEmail, profile.Email);
         Assert.Null(profile.EmailChange);
@@ -501,5 +512,10 @@ public partial class EmailChangeTests(AccountMailDatabaseFixture app)
         Assert.Contains("Адрес изменён", await ConfirmAsync(newToken));
 
         Assert.True(await CanLogInAsync(newEmail, Password));
+        await app.WithDbAsync(async db =>
+        {
+            var entry = await db.AuditLog.SingleAsync(a => a.EntityId == id && a.EventType == AuditEvents.EmailChanged);
+            Assert.Equal(id.ToString(), JsonNode.Parse(entry.Payload)!["actor_subject"]!.GetValue<string>());
+        });
     }
 }

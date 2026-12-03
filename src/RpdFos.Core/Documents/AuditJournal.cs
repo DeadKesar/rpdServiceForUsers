@@ -68,10 +68,14 @@ public sealed class AuditJournal(AppDbContext db)
             // Причину отказа согласующего история документа берёт из перехода статуса, а в журнале перехода нет.
             var comment = row.EventType == AuditEvents.SignatureRejected ? payloads[i]?["comment"]?.ToString() : described.Comment;
             var target = row.EntityId is { } id && row.EntityType is { } kind && titles.TryGetValue((kind, id), out var t) ? t : null;
+            if (row.EntityType == AuditEntities.Template) target = payloads[i]?["name"]?.ToString();
             // Ссылка — на документ события или, у закрепления при передаче, на документ из содержимого; у удалённого её нет.
             var documentId = row.EntityType == AuditEntities.Document ? row.EntityId : DocumentOf(payloads[i]);
             if (documentId is not { } doc || !docs.TryGetValue(doc, out var live) || !live.Alive) documentId = null;
-            items.Add(new(row.Id, row.OccurredAt, row.UserId, NameOf(row.UserId), row.EventType, described.Title, row.EntityType,
+            var actor = NameOf(row.UserId);
+            if (actor is null && Guid.TryParse(payloads[i]?["actor_subject"]?.ToString(), out var subject))
+                actor = $"Учётная запись {subject}";
+            items.Add(new(row.Id, row.OccurredAt, row.UserId, actor, row.EventType, described.Title, row.EntityType,
                 row.EntityId, target, documentId, described.FromStatus, described.ToStatus, comment, described.Details));
         }
         return new(items, total);
@@ -123,6 +127,12 @@ public sealed class AuditJournal(AppDbContext db)
         var employeeIds = Ids(AuditEntities.Employee).Distinct().ToList();
         foreach (var e in await db.Employees.AsNoTracking().Where(e => employeeIds.Contains(e.Id)).Select(e => new { e.Id, e.ShortName }).ToListAsync(ct))
             result[(AuditEntities.Employee, e.Id)] = e.ShortName;
+
+        var accountIds = Ids(AuditEntities.User).Distinct().ToList();
+        if (accountIds.Count > 0)
+            foreach (var user in await db.Users.AsNoTracking().Where(u => accountIds.Contains(u.Id))
+                         .Select(u => new { u.Id, u.Email }).ToListAsync(ct))
+                result[(AuditEntities.User, user.Id)] = user.Email ?? user.Id.ToString();
 
         var departmentIds = Ids(AuditEntities.Department).Distinct().ToList();
         foreach (var d in await db.Departments.AsNoTracking().Where(d => departmentIds.Contains(d.Id)).Select(d => new { d.Id, d.Name }).ToListAsync(ct))

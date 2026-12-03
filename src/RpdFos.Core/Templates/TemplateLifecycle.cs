@@ -23,7 +23,7 @@ public sealed class TemplateLifecycle(AppDbContext db, DocumentTypeRegistry regi
     /// Публикует шаблон, если проверка прошла, и архивирует прежнюю опубликованную редакцию той же линии.
     /// Возвращает ошибки проверки; пустой список — опубликован.
     /// </summary>
-    public async Task<IReadOnlyList<string>> PublishAsync(DocumentTemplate template, CancellationToken ct = default)
+    public async Task<IReadOnlyList<string>> PublishAsync(DocumentTemplate template, Guid by, CancellationToken ct = default)
     {
         var inspection = await InspectAsync(template, ct);
         if (!inspection.CanPublish) return inspection.Errors;
@@ -36,10 +36,12 @@ public sealed class TemplateLifecycle(AppDbContext db, DocumentTypeRegistry regi
         if (previous is not null)
         {
             previous.Archive();
+            db.AuditLog.Add(AuditLogEntry.ForTemplate(previous, AuditEvents.TemplateArchived, by, clock.GetUtcNow()));
             await db.SaveChangesAsync(ct);
         }
 
         template.Publish(clock.GetUtcNow());
+        db.AuditLog.Add(AuditLogEntry.ForTemplate(template, AuditEvents.TemplatePublished, by, clock.GetUtcNow()));
         await db.SaveChangesAsync(ct);
 
         // FR-DOC-12: документы прежних редакций линии устарели — в той же транзакции, что и публикация.
@@ -67,6 +69,7 @@ public sealed class TemplateLifecycle(AppDbContext db, DocumentTypeRegistry regi
             .Where(t => t.LineageId == published.LineageId).MaxAsync(t => t.Revision, ct);
         var revision = published.CreateRevision(last + 1, createdBy);
         db.DocumentTemplates.Add(revision);
+        db.AuditLog.Add(AuditLogEntry.ForTemplate(revision, AuditEvents.TemplateRevisionCreated, createdBy, clock.GetUtcNow()));
         await db.SaveChangesAsync(ct);
         return revision;
     }

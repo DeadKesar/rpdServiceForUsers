@@ -77,7 +77,7 @@ public sealed record EmailConfirmResult(EmailConfirmation Outcome, string? NewEm
 /// </summary>
 public sealed class EmailChanges(
     AppDbContext db, UserManager<AppUser> users, IMailSender mail, IOptions<MailSettings> mailSettings,
-    IOptions<AccountSettings> accountSettings, TimeProvider clock, ILogger<EmailChanges> log)
+    IOptions<AccountSettings> accountSettings, TimeProvider clock, ILogger<EmailChanges> log, AccountAudit audit)
 {
     private const int MaxEmailLength = 255;
 
@@ -189,6 +189,7 @@ public sealed class EmailChanges(
         try
         {
             await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var before = user.Email;
             var result = await users.SetEmailAsync(user, newEmail);
             if (result.Succeeded) result = await users.SetUserNameAsync(user, newEmail);
             if (result.Succeeded)
@@ -213,7 +214,7 @@ public sealed class EmailChanges(
             }
             var pending = await db.EmailChangeRequests.FirstOrDefaultAsync(r => r.UserId == request.UserId, ct);
             if (pending is not null) db.EmailChangeRequests.Remove(pending);
-            await db.SaveChangesAsync(ct);
+            await audit.WriteAsync(subject, user.Id, AuditEvents.EmailChanged, new { before, after = newEmail }, ct);
             await tx.CommitAsync(ct);
         }
         catch (DbUpdateException e)

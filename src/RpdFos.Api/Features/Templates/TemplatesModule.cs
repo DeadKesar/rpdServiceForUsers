@@ -216,16 +216,17 @@ public class TemplatesModule : ICarterModule
 
     private static async Task<IResult> Publish(
         Guid id, TemplateVersionRequest rq, AppDbContext db, TemplateLifecycle lifecycle, DocumentTypeRegistry registry,
-        CancellationToken ct)
+        HttpContext http, DirectoryAccounts directory, CancellationToken ct)
     {
         var t = await db.DocumentTemplates.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (t is null) return TemplateNotFound();
         if (!TemplateTransitions.CanPublish(t.Status)) return Refused(t, TemplateTransitions.PublishAction);
+        if (await directory.FindIdAsync(http.User, ct) is not Guid by) return NoDirectoryRecord();
 
         db.Entry(t).Property(x => x.Version).OriginalValue = rq.Version;
 
         // Проверка перед публикацией (FR-TPL-11, FR-TPL-13): ошибки — списком. Прежнюю редакцию архивирует ядро.
-        var errors = await lifecycle.PublishAsync(t, ct);
+        var errors = await lifecycle.PublishAsync(t, by, ct);
         if (errors.Count > 0)
             return Results.Problem(
                 statusCode: StatusCodes.Status422UnprocessableEntity,
@@ -238,13 +239,15 @@ public class TemplatesModule : ICarterModule
 
     private static async Task<IResult> Archive(
         Guid id, TemplateVersionRequest rq, AppDbContext db, TemplateLifecycle lifecycle, DocumentTypeRegistry registry,
-        CancellationToken ct)
+        HttpContext http, DirectoryAccounts directory, TimeProvider clock, CancellationToken ct)
     {
         var t = await db.DocumentTemplates.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (t is null) return TemplateNotFound();
         if (!TemplateTransitions.CanArchive(t.Status)) return Refused(t, TemplateTransitions.ArchiveAction);
+        if (await directory.FindIdAsync(http.User, ct) is not Guid by) return NoDirectoryRecord();
 
         t.Archive();
+        db.AuditLog.Add(AuditLogEntry.ForTemplate(t, AuditEvents.TemplateArchived, by, clock.GetUtcNow()));
         db.Entry(t).Property(x => x.Version).OriginalValue = rq.Version;
         await db.SaveChangesAsync(ct);
 
@@ -272,13 +275,17 @@ public class TemplatesModule : ICarterModule
         return Results.Created($"/api/templates/{revision.Id}", await DetailsAsync(revision, db, lifecycle, registry, ct));
     }
 
-    private static async Task<IResult> Delete(Guid id, int version, AppDbContext db, TimeProvider clock, CancellationToken ct)
+    private static async Task<IResult> Delete(Guid id, int version, AppDbContext db, HttpContext http,
+        DirectoryAccounts directory, TimeProvider clock, CancellationToken ct)
     {
         var t = await db.DocumentTemplates.SingleOrDefaultAsync(x => x.Id == id, ct);
         if (t is null) return TemplateNotFound();
         if (!TemplateTransitions.CanDelete(t.Status)) return Refused(t, TemplateTransitions.DeleteAction);
+        if (await directory.FindIdAsync(http.User, ct) is not Guid by) return NoDirectoryRecord();
 
-        t.Delete(clock.GetUtcNow());
+        var now = clock.GetUtcNow();
+        t.Delete(now);
+        db.AuditLog.Add(AuditLogEntry.ForTemplate(t, AuditEvents.TemplateDeleted, by, now));
         db.Entry(t).Property(x => x.Version).OriginalValue = version;
         await db.SaveChangesAsync(ct);
 

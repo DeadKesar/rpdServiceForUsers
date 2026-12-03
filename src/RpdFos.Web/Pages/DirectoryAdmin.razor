@@ -1,5 +1,5 @@
 @page "/directory"
-@attribute [Authorize(Roles = "admin")]
+@attribute [Authorize(Roles = "methodist,admin")]
 @implements IDisposable
 @using System.Net.Http.Headers
 @using System.Net.Http.Json
@@ -10,8 +10,6 @@
 
 <PageTitle>Справочник сотрудников</PageTitle>
 
-@* S-51 «Справочники» (этап 5.2): справочник сотрудников ведёт администратор — записи, места подписантов, смена
-   человека на должности; файл должностей — необязательная начальная загрузка. Правила — на сервере. *@
 <h1>Справочник сотрудников</h1>
 
 @if (message is not null)
@@ -19,46 +17,49 @@
     <div class="alert @(messageIsError ? "alert-danger" : "alert-success")" role="status">@message</div>
 }
 
-<div class="card mb-3">
-    <div class="card-body">
-        <h2 class="h6">Загрузить файл должностей (.xlsx)</h2>
-        <p class="small text-muted mb-2">
-            Записи добавляются и обновляются по официальному названию, при смене человека на должности прежняя запись
-            освобождается; записи, которых нет в файле, не меняются. Кафедры — только из справочника кафедр учебного плана.
-        </p>
-        <div class="input-group" style="max-width: 640px">
-            <InputFile class="form-control" accept=".xlsx" OnChange="e => positions = e.File" disabled="@busy" />
-            <button class="btn btn-outline-primary" @onclick="UploadAsync" disabled="@(busy || positions is null)">Загрузить</button>
-        </div>
-        @if (lastImport is { } run)
-        {
-            <p class="small mt-2 mb-1">
-                Последняя загрузка: «@run.FileName», @run.StartedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm"), записей в файле: @run.Rows.
-                Статус: <strong>@StatusTitle(run.Status)</strong>
-                @if (run.Status == "running")
-                {
-                    <span class="spinner-border spinner-border-sm ms-1" aria-hidden="true"></span>
-                }
-                else
-                {
-                    <text> · добавлено @run.Added, обновлено @run.Updated, снято с должности @run.Replaced</text>
-                }
+@if (isAdmin)
+{
+    <div class="card mb-3">
+        <div class="card-body">
+            <h2 class="h6">Загрузить файл должностей (.xlsx)</h2>
+            <p class="small text-muted mb-2">
+                Записи добавляются и обновляются по официальному названию, при смене человека на должности прежняя запись
+                освобождается; записи, которых нет в файле, не меняются. Кафедры — только из справочника кафедр учебного плана.
             </p>
-            @if (run.Issues.Count > 0)
+            <div class="input-group" style="max-width: 640px">
+                <InputFile class="form-control" accept=".xlsx" OnChange="e => positions = e.File" disabled="@busy" />
+                <button class="btn btn-outline-primary" @onclick="UploadAsync" disabled="@(busy || positions is null)">Загрузить</button>
+            </div>
+            @if (lastImport is { } run)
             {
-                <details>
-                    <summary class="small">Замечания: @run.Issues.Count</summary>
-                    <ul class="small mb-0">
-                        @foreach (var i in run.Issues)
-                        {
-                            <li class="@(i.Severity == "error" ? "text-danger" : "")">@i.Message</li>
-                        }
-                    </ul>
-                </details>
+                <p class="small mt-2 mb-1">
+                    Последняя загрузка: «@run.FileName», @run.StartedAt.ToLocalTime().ToString("dd.MM.yyyy HH:mm"), записей в файле: @run.Rows.
+                    Статус: <strong>@StatusTitle(run.Status)</strong>
+                    @if (run.Status == "running")
+                    {
+                        <span class="spinner-border spinner-border-sm ms-1" aria-hidden="true"></span>
+                    }
+                    else
+                    {
+                        <text> · добавлено @run.Added, обновлено @run.Updated, снято с должности @run.Replaced</text>
+                    }
+                </p>
+                @if (run.Issues.Count > 0)
+                {
+                    <details>
+                        <summary class="small">Замечания: @run.Issues.Count</summary>
+                        <ul class="small mb-0">
+                            @foreach (var i in run.Issues)
+                            {
+                                <li class="@(i.Severity == "error" ? "text-danger" : "")">@i.Message</li>
+                            }
+                        </ul>
+                    </details>
+                }
             }
-        }
+        </div>
     </div>
-</div>
+}
 
 <div class="d-flex flex-wrap gap-2 align-items-end mb-2">
     <div>
@@ -293,9 +294,12 @@ else
                             {
                                 <button class="btn btn-link btn-sm p-0 me-2" @onclick="() => StartReplace(e)">Сменить сотрудника</button>
                             }
-                            <button class="btn btn-link btn-sm p-0" @onclick="() => SetActiveAsync(e, !e.IsActive)">
-                                @(e.IsActive ? "Деактивировать" : "Вернуть")
-                            </button>
+                            @if (isAdmin || e.Account is null)
+                            {
+                                <button class="btn btn-link btn-sm p-0" @onclick="() => SetActiveAsync(e, !e.IsActive)">
+                                    @(e.IsActive ? "Деактивировать" : "Вернуть")
+                                </button>
+                            }
                         </td>
                     </tr>
                 }
@@ -305,6 +309,8 @@ else
 }
 
 @code {
+    [CascadingParameter] private Task<AuthenticationState> AuthState { get; set; } = default!;
+    private bool isAdmin;
     private List<Entry>? records;
     private Units? units;
     private ImportRun? lastImport;
@@ -324,9 +330,11 @@ else
     {
         try
         {
+            isAdmin = (await AuthState).User.IsInRole("admin");
             units = await Http.GetFromJsonAsync<Units>("api/admin/directory/units");
             await LoadAsync();
-            var response = await Http.GetAsync("api/admin/directory/imports/last");
+            if (!isAdmin) return;
+            using var response = await Http.GetAsync("api/admin/directory/imports/last");
             if (response.StatusCode == System.Net.HttpStatusCode.OK) lastImport = await response.Content.ReadFromJsonAsync<ImportRun>();
             if (lastImport?.Status == "running") _ = PollAsync(lastImport.Id);
         }

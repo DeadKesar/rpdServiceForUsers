@@ -109,7 +109,7 @@ public class DirectoryAdminApiTests(DatabaseFixture app)
     [Fact]
     public async Task Admin_uploads_positions_file_and_it_is_imported_in_background()
     {
-        var (admin, _) = await DocumentData.UserAsync(app, AppRoles.Admin);
+        var (admin, actor) = await DocumentData.UserAsync(app, AppRoles.Admin);
         await app.RealPlanIdAsync(); // кафедры — из справочника кафедр плана
         var file = ImportFiles.Read()[3];
         using var form = new MultipartFormDataContent();
@@ -121,6 +121,7 @@ public class DirectoryAdminApiTests(DatabaseFixture app)
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var run = (await response.Content.ReadFromJsonAsync<ImportItem>())!;
+        await ImportsApiTests.AssertAuditAsync(app, run.Id, actor.Id, [file.Name]);
         for (var i = 0; i < 100 && run.Status == ParserRunStatuses.Running; i++)
         {
             await Task.Delay(200);
@@ -136,13 +137,40 @@ public class DirectoryAdminApiTests(DatabaseFixture app)
     }
 
     [Fact]
-    public async Task Methodist_cannot_use_admin_directory()
+    public async Task Methodist_can_edit_employee_but_cannot_manage_accounts_or_upload_positions()
     {
-        var (methodist, _) = await DocumentData.UserAsync(app, AppRoles.Methodist);
+        var (methodist, linked) = await DocumentData.UserAsync(app, AppRoles.Methodist);
+        var data = Request("Сотрудник С. С.", null, null, null);
+        var created = await methodist.PostAsJsonAsync(Records, data);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var record = (await created.Content.ReadFromJsonAsync<DirectoryEntry>())!;
+        var department = await DepartmentAsync();
+        var changes = data with { FullName = "Сотрудник Семён Сергеевич", DepartmentId = department.Id,
+            Position = "Профессор", AcademicDegree = "Доктор наук" };
+        var edited = await methodist.PutAsJsonAsync($"{Records}/{record.Id}", changes);
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+        var list = await methodist.GetFromJsonAsync<List<DirectoryEntry>>(Records);
+        var item = Assert.Single(list!, e => e.Id == record.Id);
+        Assert.Equal((changes.FullName, changes.DepartmentId, changes.Position, changes.AcademicDegree),
+            (item.FullName, item.DepartmentId, item.Position, item.AcademicDegree));
 
-        Assert.Equal(HttpStatusCode.Forbidden, (await methodist.GetAsync(Records)).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await methodist.PostAsJsonAsync(Records, Request("Иной И. И.", null, null, null))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await methodist.PostAsync($"{Records}/{record.Id}/deactivate", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await methodist.PostAsync($"{Records}/{linked.Id}/deactivate", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await methodist.PostAsJsonAsync("/api/admin/users",
+            new CreateUserRequest("account@example.test", "Сотрудник", null, [AppRoles.Teacher], record.Id))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await methodist.PutAsJsonAsync($"/api/admin/users/{Guid.NewGuid()}/roles",
+            new RolesRequest([AppRoles.Admin]))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await methodist.PostAsync("/api/admin/directory/imports", new MultipartFormDataContent())).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await methodist.GetAsync("/api/admin/directory/imports/last")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Teacher_cannot_manage_directory_records()
+    {
+        var (teacher, employee) = await DocumentData.UserAsync(app, AppRoles.Teacher);
+        Assert.Equal(HttpStatusCode.Forbidden, (await teacher.GetAsync(Records)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await teacher.PutAsJsonAsync($"{Records}/{employee.Id}",
+            Request("Иной И. И.", null, null, null))).StatusCode);
     }
 
     [Fact]

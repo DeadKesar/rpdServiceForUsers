@@ -9,6 +9,7 @@ using RpdFos.Api.Features.Plans;
 using RpdFos.Api.Features.Templates;
 using RpdFos.Api.Tests.DocumentTypes;
 using RpdFos.Core.Data.Entities;
+using RpdFos.Core.Documents;
 using RpdFos.Core.DocumentTypes;
 using Xunit;
 
@@ -125,6 +126,11 @@ public class TemplatesApiTests(DatabaseFixture app)
 
         Assert.Equal(TemplateStatuses.Published, published.Template.Status);
         Assert.Equal(TemplateStatuses.Archived, (await GetAsync(client, first.Template.Id)).Template.Status);
+        await app.WithDbAsync(async db =>
+        {
+            var entry = await db.AuditLog.SingleAsync(a => a.EntityId == first.Template.Id && a.EventType == AuditEvents.TemplateArchived);
+            Assert.Equal((await db.DocumentTemplates.FindAsync(second.Template.Id))!.CreatedBy, entry.UserId);
+        });
     }
 
     [Fact]
@@ -174,7 +180,7 @@ public class TemplatesApiTests(DatabaseFixture app)
     [Fact]
     public async Task Publish_increments_version()
     {
-        var client = app.CreateClientFor(AppRoles.Methodist);
+        var (client, _) = await DocumentData.UserAsync(app, AppRoles.Methodist);
         var created = await AddDraftAsync();
         Assert.Equal(1, created.Version);
 
@@ -194,7 +200,7 @@ public class TemplatesApiTests(DatabaseFixture app)
     [Fact]
     public async Task Publish_with_stale_version_returns_409()
     {
-        var client = app.CreateClientFor(AppRoles.Methodist);
+        var (client, _) = await DocumentData.UserAsync(app, AppRoles.Methodist);
         var created = await AddDraftAsync();
 
         // Другая сессия изменила шаблон после того, как клиент его прочитал: версия 1 -> 2.
@@ -218,7 +224,41 @@ public class TemplatesApiTests(DatabaseFixture app)
             var t = await db.DocumentTemplates.SingleAsync(x => x.Id == created.Id);
             Assert.Equal(TemplateStatuses.Draft, t.Status);
             Assert.Equal(2, t.Version);
+            Assert.False(await db.AuditLog.AnyAsync(a => a.EntityId == created.Id));
         });
+    }
+
+    [Fact]
+    public async Task Template_events_record_actor_and_are_found_by_type()
+    {
+        var (client, actor) = await DocumentData.UserAsync(app, AppRoles.Methodist);
+        var admin = app.CreateClientFor(AppRoles.Admin);
+        var draft = await AddDraftAsync();
+        var published = await PostAsync(client, $"/api/templates/{draft.Id}/publish", draft.Version);
+        var revision = await client.PostAsJsonAsync($"/api/templates/{draft.Id}/revisions", new TemplateVersionRequest(published.Template.Version));
+        Assert.Equal(HttpStatusCode.Created, revision.StatusCode);
+        var second = (await revision.Content.ReadFromJsonAsync<TemplateDetails>())!.Template;
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/api/templates/{second.Id}?version={second.Version}")).StatusCode);
+        await PostAsync(client, $"/api/templates/{draft.Id}/archive", published.Template.Version);
+
+        foreach (var (eventType, id, name, number) in new[]
+        {
+            (AuditEvents.TemplatePublished, draft.Id, draft.Name, 1),
+            (AuditEvents.TemplateRevisionCreated, second.Id, second.Name, 2),
+            (AuditEvents.TemplateDeleted, second.Id, second.Name, 2),
+            (AuditEvents.TemplateArchived, draft.Id, draft.Name, 1)
+        })
+        {
+            var page = await admin.GetFromJsonAsync<AuditPage>($"/api/audit?userId={actor.Id}&eventType={eventType}");
+            var row = Assert.Single(page!.Items);
+            Assert.Equal(actor.Id, row.UserId);
+            Assert.Equal((AuditEntities.Template, id, eventType), (row.EntityType, row.EntityId, row.EventType));
+            await app.WithDbAsync(async db =>
+            {
+                var entry = await db.AuditLog.SingleAsync(a => a.Id == row.Id);
+                Assert.True(JsonNode.DeepEquals(new JsonObject { ["name"] = name, ["revision"] = number }, JsonNode.Parse(entry.Payload)));
+            });
+        }
     }
 
     [Fact]

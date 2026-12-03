@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
 using RpdFos.Api.Features.Imports;
 using RpdFos.Core.Data.Entities;
+using RpdFos.Core.Documents;
 using RpdFos.Core.Import;
 using Xunit;
 
@@ -18,13 +21,14 @@ public class ImportsApiTests(DatabaseFixture app)
     [Fact]
     public async Task Methodist_uploads_real_files_and_import_runs_in_background()
     {
-        var client = await MethodistClientAsync();
+        var (client, actor) = await DocumentData.UserAsync(app, AppRoles.Methodist);
 
         var response = await client.PostAsync("/api/imports", Form(ImportFiles.Read()));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var accepted = (await response.Content.ReadFromJsonAsync<ImportAccepted>())!;
         Assert.Equal($"/api/imports/{accepted.Id}", response.Headers.Location?.OriginalString);
+        await AssertAuditAsync(app, accepted.Id, actor.Id, ImportFiles.All.Take(3).Select(f => f.Name).ToArray());
 
         var run = await WaitForCompletionAsync(client, accepted.Id);
         Assert.Equal(ParserRunStatuses.Partial, run.Status);
@@ -89,6 +93,21 @@ public class ImportsApiTests(DatabaseFixture app)
     }
 
     // ---------- Помощники ----------
+
+    internal static async Task AssertAuditAsync(DatabaseFixture app, Guid run, Guid actor, string[] files)
+    {
+        var admin = app.CreateClientFor(AppRoles.Admin);
+        var page = await admin.GetFromJsonAsync<AuditPage>($"/api/audit?eventType={AuditEvents.ImportStarted}&userId={actor}");
+        var row = Assert.Single(page!.Items);
+        Assert.Equal(actor, row.UserId);
+        Assert.Equal(AuditEvents.ImportStarted, row.EventType);
+        await app.WithDbAsync(async db =>
+        {
+            var entry = await db.AuditLog.SingleAsync(a => a.Id == row.Id);
+            var expected = System.Text.Json.JsonSerializer.SerializeToNode(new { run, files });
+            Assert.True(JsonNode.DeepEquals(expected, JsonNode.Parse(entry.Payload)));
+        });
+    }
 
     private async Task<HttpClient> MethodistClientAsync()
     {

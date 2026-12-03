@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 
 namespace RpdFos.Core.Data.Entities;
 
@@ -22,10 +23,30 @@ public class AuditLogEntry
 
     public IPAddress? IpAddress { get; set; }
     public DateTimeOffset OccurredAt { get; set; }
+
+    public static AuditLogEntry ForTemplate(DocumentTemplate template, string eventType, Guid by, DateTimeOffset at) => new()
+    {
+        UserId = by, EventType = eventType, EntityType = AuditEntities.Template, EntityId = template.Id, OccurredAt = at,
+        Payload = JsonSerializer.Serialize(new { name = template.Name, revision = template.Revision })
+    };
+
+    public static AuditLogEntry ForImport(Guid run, IEnumerable<string> fileNames, Guid by, DateTimeOffset at) => new()
+    {
+        UserId = by, EventType = AuditEvents.ImportStarted, OccurredAt = at,
+        Payload = JsonSerializer.Serialize(new { run, files = fileNames.Select(n => Path.GetFileName(n.Replace('\\', '/'))) })
+    };
 }
 
 public static class AuditEvents
 {
+    public const string AccountCreated = "user.created", RolesChanged = "user.roles_changed",
+        TemporaryPasswordSet = "user.temporary_password_set", InvitationSent = "user.invitation_sent",
+        AccountDisabled = "user.disabled", AccountEnabled = "user.enabled", EmailChanged = "user.email_changed";
+
+    public const string TemplatePublished = "template.published", TemplateArchived = "template.archived",
+        TemplateDeleted = "template.deleted", TemplateRevisionCreated = "template.revision_created";
+    public const string ImportStarted = "import.started";
+
     /// <summary>Исправлено поле из учебного плана: <c>{ "path", "before", "after" }</c>.</summary>
     public const string PlanFieldCorrected = "document.plan_field_corrected";
 
@@ -99,6 +120,8 @@ public static class AuditEvents
 
 public static class AuditEntities
 {
+    public const string User = "user";
+    public const string Template = "template";
     public const string Document = "document", Employee = "employee", MatrixRow = "matrix_row", Discipline = "discipline",
         Department = "department";
 }

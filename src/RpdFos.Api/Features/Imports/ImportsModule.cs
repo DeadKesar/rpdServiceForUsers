@@ -156,6 +156,7 @@ public class ImportsModule : ICarterModule
             StartedAt = now
         };
         db.ParserRuns.Add(run);
+        db.AuditLog.Add(AuditLogEntry.ForImport(run.Id, files.Select(f => f.File.FileName), startedBy.Value, now));
         await db.SaveChangesAsync(ct);
 
         jobs.Enqueue<ImportJob>(JobQueues.Parsing, job => job.RunAsync(run.Id, CancellationToken.None));
