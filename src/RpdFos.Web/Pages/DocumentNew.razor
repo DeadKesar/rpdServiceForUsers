@@ -99,14 +99,22 @@
 </div>
 
 <div class="mb-3" style="max-width: 960px">
-    <label class="form-label">Опубликованный шаблон @TypeTitle</label>
-    <select class="form-select" disabled="@operation.Active" @bind="templateId" @bind:after='() => operation.RunAsync("Загрузка дисциплин…", LoadDisciplinesAsync)'>
+    <label class="form-label" for="template">Опубликованный шаблон @TypeTitle</label>
+    <input type="search" class="form-control mb-1" placeholder="Поиск по названию шаблона или учебному плану"
+           aria-label="Поиск шаблона" disabled="@operation.Active"
+           @bind="templateFilter" @bind:event="oninput" @bind:after="CheckSelection" />
+    @{ var matches = FilterTemplates(templates, templateFilter); }
+    <select id="template" class="form-select" size="@Math.Clamp(matches.Count + 1, 2, 6)" disabled="@(operation.Active || matches.Count == 0)" @bind="templateId" @bind:after='() => operation.RunAsync("Загрузка дисциплин…", LoadDisciplinesAsync)'>
         <option value="">— выберите шаблон —</option>
-        @foreach (var t in templates)
+        @foreach (var t in matches)
         {
-            <option value="@t.Id">@t.Name — @(t.Plan?.Title ?? "план не привязан"), редакция @t.Revision</option>
+            <option @key="t.Id" value="@t.Id">@t.Name — @(t.Plan?.Title ?? "план не привязан"), редакция @t.Revision</option>
         }
     </select>
+    @if (templates.Count > 0 && matches.Count == 0)
+    {
+        <div class="form-text" role="status">Шаблоны не найдены. Измените запрос.</div>
+    }
     @if (!operation.Active && templates.Count == 0)
     {
         <div class="form-text">
@@ -322,6 +330,7 @@
     private bool basesLoaded, choosing;
     private string baseFilter = "";
     private string templateId = "";
+    private string templateFilter = "";
     private string? message;
     private bool messageIsError;
     private Guid? existingId;
@@ -408,10 +417,25 @@
         return (list, list is [var single] ? single.Id : null);
     }
 
+    public static List<TemplateItem> FilterTemplates(List<TemplateItem> items, string query)
+    {
+        var term = query.Trim();
+        return term.Length == 0 ? items : items.Where(t =>
+            t.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            t.Plan?.Title.Contains(term, StringComparison.OrdinalIgnoreCase) == true).ToList();
+    }
+
+    private void CheckSelection()
+    {
+        if (SelectedTemplate is { } selected && !FilterTemplates([selected], templateFilter).Any())
+            (templateId, disciplines, message, existingId) = ("", null, null, null);
+    }
+
     // Смена типа начинает выбор заново: у РПД и ФОС свои шаблоны (этап 7, B3).
     private async Task SelectTypeAsync(string type)
     {
         if (type == docType) return;
+        templateFilter = "";
         (docType, templateId, disciplines, basis, fosRpd, choosing, message, existingId) = (type, "", null, null, null, false, null, null);
         try
         {
