@@ -25,7 +25,7 @@ public sealed record LinkedRpdInfo(Guid Id, string Status, bool Deleted, JsonObj
 
 /// <summary>
 /// Данные плана и справочников о дисциплине — всё, из чего предзаполняется документ и вычисляются условные разделы.
-/// <paramref name="PlanDisciplines"/> — другие дисциплины и практики плана, которые можно назвать пре- и постреквизитами.
+/// <paramref name="PlanDisciplines"/> — дисциплины и практики плана, включая саму дисциплину.
 /// <paramref name="LinkedRpd"/> — у ФОС связанная РПД: правилам сквозной проверки она нужна как есть сейчас, а не снимком.
 /// </summary>
 public sealed record DisciplineFacts(
@@ -35,27 +35,29 @@ public sealed record DisciplineFacts(
 {
     public IReadOnlyList<DisciplineSemesterDetails> Semesters => Discipline.Semesters;
 
-    /// <summary>Дисциплины и практики, которые изучаются раньше первого семестра дисциплины (2.1, пререквизиты).</summary>
-    public IReadOnlyList<PlanDisciplineCandidate> Earlier => Semesters.Count == 0
-        ? []
-        : (PlanDisciplines ?? []).Where(c => c.Semesters.Max() < Semesters.Min(s => s.Semester)).ToList();
+    public IReadOnlyList<PlanDisciplineCandidate> Earlier => Candidates(later: false).ToList();
+    public IReadOnlyList<PlanDisciplineCandidate> Later => Candidates(later: true).ToList();
 
-    /// <summary>Дисциплины и практики, которые изучаются позже последнего семестра дисциплины (2.2, постреквизиты).</summary>
-    public IReadOnlyList<PlanDisciplineCandidate> Later => Semesters.Count == 0
-        ? []
-        : (PlanDisciplines ?? []).Where(c => c.Semesters.Min() > Semesters.Max(s => s.Semester)).ToList();
+    private IEnumerable<PlanDisciplineCandidate> Candidates(bool later, bool includeShared = true)
+    {
+        if (Semesters.Count == 0) return [];
+        var current = Semesters.Select(s => s.Semester).ToHashSet();
+        var boundary = later ? current.Max() : current.Min();
+        // Общие семестры подходят в обоих направлениях, в том числе для самой дисциплины.
+        return (PlanDisciplines ?? []).Where(c =>
+            (includeShared && current.Overlaps(c.Semesters)) ||
+            (later ? c.Semesters.Min() > boundary : c.Semesters.Max() < boundary));
+    }
 
     /// <summary>
-    /// Формулировка для поля выбора из плана (<c>x-plan-disciplines</c> в <paramref name="fieldSchema"/>), когда выбирать
-    /// не из чего: у дисциплины нет предшественников (или последователей) в плане. Текст — из сопоставления печати
-    /// (<paramref name="texts"/>, по коду уровня образования направления); кандидаты есть — null.
+    /// Подстановка при пустом выборе сохраняется, если нет строго предшествующих или последующих дисциплин.
     /// </summary>
     public string? NoCandidatesText(JsonElement fieldSchema, IReadOnlyDictionary<string, string>? texts)
     {
         if (texts is null || fieldSchema.ValueKind != JsonValueKind.Object ||
             !fieldSchema.TryGetProperty("x-plan-disciplines", out var relation)) return null;
-        var candidates = relation.GetString() == "later" ? Later : Earlier;
-        return candidates.Count == 0 ? texts.GetValueOrDefault(Direction.EducationLevel) : null;
+        return Candidates(relation.GetString() == "later", includeShared: false).Any()
+            ? null : texts.GetValueOrDefault(Direction.EducationLevel);
     }
 
     /// <summary>
@@ -109,7 +111,7 @@ public sealed record DisciplineFacts(
             .AsNoTracking().ToListAsync(ct);
 
         var neighbours = (await db.Disciplines.AsNoTracking().Include(d => d.Semesters)
-                .Where(d => d.CurriculumPlanId == discipline.CurriculumPlanId && d.Id != disciplineId)
+                .Where(d => d.CurriculumPlanId == discipline.CurriculumPlanId)
                 .ToListAsync(ct))
             .Where(IsPlanNeighbour)
             // Как в учебном плане: блок, обязательная часть раньше вариативной, затем индекс.

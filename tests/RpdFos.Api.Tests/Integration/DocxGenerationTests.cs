@@ -37,8 +37,8 @@ public class DocxGenerationTests(DatabaseFixture app)
         var plan = DocumentData.Sums(created.Payload);
         var place = JsonNode.Parse(created.Payload.GetProperty("place_in_structure").GetRawText())!;
         place["prior_outcomes"] = new JsonObject { ["knows"] = PriorKnowledge };
-        // Б1.О.10 — в 1 семестре: дисциплин раньше нет, позже — выбираются из плана.
-        Assert.Empty(created.Metadata.PlanDisciplines.Earlier);
+        // В первом семестре можно выбрать саму дисциплину или оставить список пустым.
+        Assert.Contains(created.Metadata.PlanDisciplines.Earlier, d => d.Code == "Б1.О.10");
         // Вместо пустого списка 2.1 — формулировка магистратуры из сопоставления; редактор показывает её же.
         const string afterBachelor = "результаты обучения, полученные при освоении программы бакалавриата или специалитета";
         Assert.Equal(afterBachelor, created.Metadata.NoCandidatesTexts!["/place_in_structure/prerequisites"]);
