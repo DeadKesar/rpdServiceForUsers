@@ -1,0 +1,25 @@
+.book-list {
+    border-collapse: separate;
+    border-spacing: 0;
+}
+
+.book-entry td {
+    padding: .625rem .75rem;
+    border: solid #879bb1;
+    border-width: 0 1px 1px 0;
+}
+
+.book-entry td:first-child {
+    border-left-width: 1px;
+}
+
+.book-entry .book-heading {
+    border-top: 3px solid #2865a3;
+    --bs-table-bg: #e9f2fc;
+    background-color: #e9f2fc;
+}
+
+.book-entry + .book-entry .book-heading {
+    border-top: .875rem solid var(--bs-body-bg);
+    box-shadow: inset 0 3px #2865a3;
+}

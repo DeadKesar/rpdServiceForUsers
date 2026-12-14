@@ -93,6 +93,21 @@ public sealed class ListOrderRenderingTests
         Assert.Equal(3, Count(html, "title=\"Удалить строку\""));
     }
 
+    [Theory]
+    [InlineData("main")]
+    [InlineData("additional")]
+    public async Task Each_book_has_its_own_heading_and_field_labels(string list)
+    {
+        var payload = Literature(list, 2);
+        var html = await RenderAsync<ObjectTableWidget>(Context(payload), Field("literature", list),
+            payload["literature"]!, list, $"/literature/{list}");
+
+        Assert.Equal(2, Count(html, "book-entry"));
+        Assert.Contains("Книга 1", html);
+        Assert.Contains("Книга 2", html);
+        Assert.Equal(3, Count(html, ">Год<"));
+    }
+
     [Fact]
     public async Task List_without_the_mark_keeps_its_form()
     {

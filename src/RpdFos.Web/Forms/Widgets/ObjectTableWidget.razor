@@ -10,8 +10,8 @@
     @{ var rows = Value as JsonArray; }
     @* Узкий экран: таблица прокручивается в обёртке, а не рвёт слова по буквам (общее правило — app.css). *@
     <div class="table-responsive">
-    <table class="table table-sm align-middle">
-        <thead>
+    <table class="table table-sm align-middle @(IsBookList ? "book-list" : "")">
+        <thead class="@(IsBookList ? "visually-hidden" : null)">
             <tr>
                 @foreach (var column in ShortColumns)
                 {
@@ -26,11 +26,15 @@
             var row = rows![index] as JsonObject;
             @* Ключ с номером перестановки — как у списка строк (StringListWidget): после перестановки и удаления строки создаются
                заново из содержимого, иначе многострочное поле, в котором печатали, осталось бы с прежним текстом. *@
-            <tbody class="border-top" @key="(_arrangement, index)">
+            <tbody class="@(IsBookList ? "book-entry" : "border-top")" @key="(_arrangement, index)">
                 @if (row is not null && LongColumns.Count > 0)
                 {
                     <tr>
-                        <td colspan="@(ShortColumns.Count + 1)" class="border-bottom-0">
+                        <td colspan="@(ShortColumns.Count + 1)" class="@(IsBookList ? "book-heading" : "border-bottom-0")">
+                            @if (IsBookList)
+                            {
+                                <strong class="me-2">Книга @(index + 1)</strong>
+                            }
                             @foreach (var column in LongColumns)
                             {
                                 <label class="form-label small text-muted mb-0">@(SchemaContext.Text(column.Schema, "title") ?? column.Name)</label>
@@ -46,6 +50,10 @@
                         <td>
                             @if (row is not null)
                             {
+                                @if (IsBookList)
+                                {
+                                    <div class="small fw-semibold mb-1">@(SchemaContext.Text(column.Schema, "title") ?? column.Name)</div>
+                                }
                                 <ScalarInput Context="Context" Schema="column.Schema" Parent="row" Key="@column.Name"
                                              Path="@($"{Path}/{index}/{column.Name}")" Compact="true" />
                             }
@@ -101,6 +109,8 @@
 </div>
 
 @code {
+    private bool IsBookList => Path is "/literature/main" or "/literature/additional";
+
     // Столбцы — простые свойства элемента; вложенные списки и объекты в таблице не редактируются.
     private IEnumerable<(string Name, JsonElement Schema)> Columns =>
         Items.ValueKind == JsonValueKind.Object && Items.TryGetProperty("properties", out var props)
