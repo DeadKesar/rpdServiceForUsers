@@ -98,6 +98,7 @@ public static class DocumentData
         var version = created.Document.Version;
         var plan = Sums(created.Payload);
         var visible = created.Metadata.Sections.Where(s => s.Visible).Select(s => s.Key).ToHashSet();
+        var semesters = created.Payload.GetProperty("hours_distribution").GetProperty("semesters").EnumerateArray().ToArray();
 
         var sections = new Dictionary<string, JsonNode>
         {
@@ -114,14 +115,14 @@ public static class DocumentData
                     ["indicators"] = new JsonArray(new JsonObject { ["code"] = c.Indicators[0].Code, ["text"] = c.Indicators[0].Text })
                 }).ToArray()),
             // По теме на семестр трудоёмкости — с его часами (у тем есть семестр, этап 5.2).
-            ["thematic_plan"] = new JsonArray(created.Payload.GetProperty("hours_distribution").GetProperty("semesters").EnumerateArray()
+            ["thematic_plan"] = new JsonArray(semesters
                 .Select((s, i) => (JsonNode)new JsonObject
                 {
                     ["section_number"] = i + 1, ["section_title"] = $"Раздел {i + 1}. Основы моделирования", ["semester"] = s.GetProperty("semester").GetInt32(),
                     ["topic_title"] = $"Основы моделирования систем, часть {i + 1}",
                     ["hours"] = new JsonObject
                     {
-                        ["lectures"] = Int(s, "lectures"), ["practice"] = Int(s, "practice"), ["lab_hours"] = Int(s, "lab_hours"),
+                        ["lectures"] = Int(s, "lectures"), ["lab_hours"] = Int(s, "lab_hours"),
                         ["self_study"] = Int(s, "self_study")
                     }
                 }).ToArray()),
@@ -136,7 +137,13 @@ public static class DocumentData
             }
         };
         if (visible.Contains("practical_classes"))
-            sections["practical_classes"] = new JsonArray(new JsonObject { ["number"] = "1", ["title"] = "Построение модели", ["hours"] = plan.Practice });
+            sections["practical_classes"] = new JsonArray(semesters.Select((s, i) => (Semester: s, Section: i + 1))
+                .Where(x => Int(x.Semester, "practice") > 0)
+                .Select((x, i) => (JsonNode)new JsonObject
+                {
+                    ["number"] = $"{i + 1}", ["section_number"] = x.Section, ["title"] = "Построение модели",
+                    ["hours"] = Int(x.Semester, "practice")
+                }).ToArray());
         if (visible.Contains("lab_works"))
             sections["lab_works"] = new JsonArray(new JsonObject { ["number"] = "1", ["title"] = "Исследование модели", ["hours"] = plan.Labs });
         if (visible.Contains("course_work"))

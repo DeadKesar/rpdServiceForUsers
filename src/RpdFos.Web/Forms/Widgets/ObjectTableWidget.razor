@@ -1,5 +1,6 @@
 @using System.Text.Json
 @using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
 @inherits FieldBase
 
 @* Таблица записей по схеме элемента: занятия, литература, интернет-ресурсы, составители. Длинные поля записи
@@ -8,6 +9,12 @@
 <div class="mb-3">
     <label class="form-label">@Title</label>
     @{ var rows = Value as JsonArray; }
+    @if (ChooseTopic && !ReadOnly)
+    {
+        <p class="form-text">@(Topics.Count == 0
+            ? "Сначала добавьте темы в тематический план (3.1)."
+            : "Выберите тему из тематического плана (3.1) для каждого занятия. Часы занятий по одной теме суммируются.")</p>
+    }
     @* Узкий экран: таблица прокручивается в обёртке, а не рвёт слова по буквам (общее правило — app.css). *@
     <div class="table-responsive">
     <table class="table table-sm align-middle @(IsBookList ? "book-list" : "")">
@@ -15,7 +22,7 @@
             <tr>
                 @foreach (var column in ShortColumns)
                 {
-                    <th>@(SchemaContext.Text(column.Schema, "title") ?? column.Name)</th>
+                    <th>@(ChooseTopic && column.Name == "section_number" ? "Тема плана (3.1)" : SchemaContext.Text(column.Schema, "title") ?? column.Name)</th>
                 }
                 <th></th>
             </tr>
@@ -54,8 +61,34 @@
                                 {
                                     <div class="small fw-semibold mb-1">@(SchemaContext.Text(column.Schema, "title") ?? column.Name)</div>
                                 }
-                                <ScalarInput Context="Context" Schema="column.Schema" Parent="row" Key="@column.Name"
-                                             Path="@($"{Path}/{index}/{column.Name}")" Compact="true" />
+                                @if (ChooseTopic && column.Name == "section_number")
+                                {
+                                    var selected = PracticeHours.Resolve(Topics, row);
+                                    var missing = ReadOnly ? null : Context.MissingAt($"{Path}/{index}/topic_id")
+                                        ?? Context.MissingAt($"{Path}/{index}/section_number");
+                                    <select id="@SchemaContext.Anchor($"{Path}/{index}/topic_id")"
+                                            class="form-select form-select-sm practice-topic @(missing is null ? "" : "field-missing-box")"
+                                            aria-label="@($"Тема плана для строки {index + 1}")" disabled="@(ReadOnly || Topics.Count == 0)"
+                                            value="@selected" @onchange="e => SelectTopic(row, index, e.Value as string)">
+                                        <option value="">@(Number(row["section_number"]) > 0 ? $"Раздел {row["section_number"]} — выберите тему" : "Выберите тему")</option>
+                                        @for (var t = 0; t < Topics.Count; t++)
+                                        {
+                                            if (Topics[t] is JsonObject topic)
+                                            {
+                                                <option value="@t">@TopicLabel(topic, t)</option>
+                                            }
+                                        }
+                                    </select>
+                                    @if (missing is not null)
+                                    {
+                                        <div class="field-missing-text">@missing</div>
+                                    }
+                                }
+                                else
+                                {
+                                    <ScalarInput Context="Context" Schema="column.Schema" Parent="row" Key="@column.Name"
+                                                 Path="@($"{Path}/{index}/{column.Name}")" Compact="true" />
+                                }
                             }
                         </td>
                     }
@@ -98,6 +131,19 @@
         }
     </table>
     </div>
+    @if (ChooseTopic && Context.Payload["hours_distribution"]?["semesters"] is JsonArray { Count: > 1 } semesters &&
+         Topics.OfType<JsonObject>().Any(t => t["semester"] is not null))
+    {
+        var hours = PracticeHours.Calculate(Topics, rows);
+        <div class="d-flex flex-wrap gap-3 mb-2">
+            @foreach (var semester in semesters.OfType<JsonObject>())
+            {
+                var number = Number(semester["semester"]);
+                var total = hours.Where((_, i) => Number(Topics[i]?["semester"]) == number).Sum();
+                <span>@number семестр — <HoursSum Actual="total" Planned="@Number(semester["practice"])" ShowPlanned="true" /></span>
+            }
+        </div>
+    }
     @if (!ReadOnly)
     {
         <button class="btn btn-sm btn-outline-primary" type="button" @onclick="Add">Добавить строку</button>
@@ -111,11 +157,37 @@
 @code {
     private bool IsBookList => Path is "/literature/main" or "/literature/additional";
 
+    private bool ChooseTopic => Path == "/practical_classes" && Context.HasPracticeTopics;
+    private JsonArray Topics => Context.Payload["thematic_plan"] as JsonArray ?? [];
+
+    private string TopicLabel(JsonObject topic, int index)
+    {
+        var number = Number(topic["semester"]);
+        var semester = number > 0 ? $", {number} сем." : "";
+        return $"Раздел {topic["section_number"]}{semester} — {index + 1}. {Text(topic["topic_title"]) ?? "Без названия"}";
+    }
+
+    private void SelectTopic(JsonObject row, int index, string? value)
+    {
+        if (int.TryParse(value, out var i) && i >= 0 && i < Topics.Count && Topics[i] is JsonObject topic)
+        {
+            row["topic_id"] = PracticeHours.TopicId(topic, i);
+            if (PracticeHours.Number(topic, "section_number") is { } section) row["section_number"] = section;
+            else row.Remove("section_number");
+        }
+        else
+        {
+            row.Remove("topic_id");
+            row.Remove("section_number");
+        }
+        Context.Changed($"{Path}/{index}/topic_id");
+    }
+
     // Столбцы — простые свойства элемента; вложенные списки и объекты в таблице не редактируются.
     private IEnumerable<(string Name, JsonElement Schema)> Columns =>
         Items.ValueKind == JsonValueKind.Object && Items.TryGetProperty("properties", out var props)
             ? props.EnumerateObject().Select(p => (p.Name, Schema: Context.Resolve(p.Value)))
-                .Where(c => SchemaContext.Type(c.Schema) is not ("array" or "object"))
+                .Where(c => c.Name != "topic_id" && SchemaContext.Type(c.Schema) is not ("array" or "object"))
             : [];
 
     private List<(string Name, JsonElement Schema)> LongColumns => Columns.Where(c => IsLong(c.Schema)).ToList();

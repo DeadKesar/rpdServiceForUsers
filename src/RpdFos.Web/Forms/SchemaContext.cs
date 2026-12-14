@@ -13,6 +13,10 @@ public sealed class SchemaContext(JsonElement root, JsonObject payload, Document
 {
     public JsonElement Root { get; } = root;
     public JsonObject Payload { get; } = payload;
+    // У ранних шаблонов отдельного перечня практических занятий нет.
+    public bool HasPracticeTopics => Root.TryGetProperty("properties", out var properties) &&
+        properties.TryGetProperty("thematic_plan", out _) && properties.TryGetProperty("practical_classes", out _);
+
     /// <summary>Метаданные; после исправления трудоёмкости редактор подменяет скрытые места из ответа сохранения.</summary>
     public DocumentMetadata Metadata { get; set; } = metadata;
 
@@ -295,7 +299,9 @@ public sealed class SchemaContext(JsonElement root, JsonObject payload, Document
             }
             else
             {
-                titles.Add(raw);
+                // Связь с темой есть и в документах по старым схемам без подписи этого поля.
+                titles.Add(raw == "topic_id" && path.StartsWith("/practical_classes/", StringComparison.Ordinal)
+                    ? "Тема плана (3.1)" : raw);
                 break;
             }
         }

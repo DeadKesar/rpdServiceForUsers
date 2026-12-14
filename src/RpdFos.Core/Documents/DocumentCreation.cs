@@ -235,6 +235,9 @@ public sealed class DocumentCreation(
             if (isFos) notTransferred = [.. notTransferred, .. FosBasing.Adapt(payload, basisPayload[FosSnapshot.LinkSection])];
         }
 
+        if (!isFos && schema.TryGetProperty("properties", out var fields) && fields.TryGetProperty("practical_classes", out _))
+            PracticeHours.Apply(payload);
+
         var document = new Document
         {
             Type = template.Type,

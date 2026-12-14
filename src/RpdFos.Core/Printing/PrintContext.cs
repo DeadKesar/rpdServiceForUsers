@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using RpdFos.Core.Data.Entities;
 using RpdFos.Core.Documents;
@@ -16,7 +17,19 @@ public sealed class PrintContext(
 {
     private int _lists;
 
-    public JsonElement Payload { get; } = payload;
+    public JsonElement Payload { get; } = ForPrint(payload, schema);
+
+    // Перепечатка ранее созданной РПД не требует пересохранения документа.
+    private static JsonElement ForPrint(JsonElement source, JsonElement schema)
+    {
+        if (source.ValueKind != JsonValueKind.Object || !source.TryGetProperty("thematic_plan", out var topics) ||
+            topics.ValueKind != JsonValueKind.Array || schema.ValueKind != JsonValueKind.Object ||
+            !schema.TryGetProperty("properties", out var fields) || !fields.TryGetProperty("practical_classes", out _))
+            return source;
+        var copy = JsonObject.Create(source)!;
+        PracticeHours.Apply(copy);
+        return JsonSerializer.SerializeToElement(copy);
+    }
     public DisciplineFacts Facts { get; } = facts;
     public SignatoryReport Signatories { get; } = signatories;
 

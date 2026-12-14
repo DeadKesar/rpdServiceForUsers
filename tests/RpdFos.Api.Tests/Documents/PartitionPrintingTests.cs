@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
 using DocumentFormat.OpenXml.Wordprocessing;
@@ -158,7 +159,28 @@ public class PartitionPrintingTests
         var hours = string.Join(", ", semesters.Select(s =>
             $$"""{ "semester": {{s.Semester}}, "lectures": {{s.Lectures}}, "practice": {{s.Practice}}, "lab_hours": {{s.LabHours}}, "self_study": {{s.SelfStudy}}, "control": {{s.Control}}, "control_types": ["{{s.ControlTypes[0]}}"] }"""));
         discipline ??= new Discipline { Name = "Дисциплина" };
-        var payload = JsonDocument.Parse($$"""{ "hours_distribution": { "total_credits": {{discipline.TotalCredits}}, "total_hours": {{discipline.TotalHours}}, "semesters": [ {{hours}} ], "self_study_kinds": {{kinds}} }, "thematic_plan": {{topics}} }""").RootElement;
+        // В тестовых данных указываем часы рядом с темой, в документ передаём их только через занятия.
+        var plan = JsonNode.Parse(topics)!.AsArray();
+        var classes = new JsonArray();
+        foreach (var topic in plan.OfType<JsonObject>())
+        {
+            if (topic["hours"] is not JsonObject values) continue;
+            var practice = (int?)values["practice"] ?? 0;
+            values.Remove("practice");
+            if (practice == 0) continue;
+            var id = Guid.NewGuid().ToString();
+            topic["topic_id"] = id;
+            classes.Add(new JsonObject
+            {
+                ["topic_id"] = id, ["section_number"] = (int?)topic["section_number"], ["hours"] = practice,
+                ["title"] = (string?)topic["topic_title"], ["number"] = $"{classes.Count + 1}"
+            });
+        }
+        var payload = JsonDocument.Parse($$"""
+            { "hours_distribution": { "total_credits": {{discipline.TotalCredits}}, "total_hours": {{discipline.TotalHours}},
+                "semesters": [ {{hours}} ], "self_study_kinds": {{kinds}} },
+              "thematic_plan": {{plan.ToJsonString()}}, "practical_classes": {{classes.ToJsonString()}} }
+            """).RootElement;
         var schema = JsonDocument.Parse(Registry.Get(DocumentTypeRegistry.Rpd).SchemaJson).RootElement;
         discipline.Semesters = semesters.ToList();
         var facts = new DisciplineFacts(discipline,

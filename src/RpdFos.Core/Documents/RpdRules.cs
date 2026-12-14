@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Options;
 using RpdFos.Core.Data.Entities;
 
@@ -29,9 +30,12 @@ public sealed class TopicHoursMatchTotal : IValidationRule
         if (context.Value.ValueKind != JsonValueKind.Array) yield break;
         var topics = context.Value.EnumerateArray().ToList();
         var semesters = DocumentSemesters.Of(context.Payload, context.Facts);
+        // В РПД с таблицей 3.4 практику проверяем у источника, где автор может исправить часы.
+        var kinds = context.Payload.ValueKind == JsonValueKind.Object && context.Payload.TryGetProperty("practical_classes", out _)
+            ? Kinds.Where(k => k.Key != "practice").ToArray() : Kinds;
         if (!topics.Any(t => Semester(t) is not null))
         {
-            foreach (var (key, title, plan) in Kinds)
+            foreach (var (key, title, plan) in kinds)
             {
                 var byTopics = topics.Sum(topic => Hours(topic, key));
                 var byPlan = semesters.Sum(plan);
@@ -46,7 +50,7 @@ public sealed class TopicHoursMatchTotal : IValidationRule
             if (Semester(topics[i]) is { } s && semesters.All(x => x.Semester != s))
                 yield return new($"{context.Path}/{i}/semester", $"Тема в {s} семестре, а у дисциплины такого семестра нет");
         foreach (var semester in semesters)
-            foreach (var (key, title, plan) in Kinds)
+            foreach (var (key, title, plan) in kinds)
             {
                 var byTopics = topics.Where(t => Semester(t) == semester.Semester).Sum(topic => Hours(topic, key));
                 if (byTopics != plan(semester))
@@ -109,7 +113,7 @@ public sealed class SelfStudyKindsMatchPlan : IValidationRule
 
 /// <summary>
 /// <c>class_hours_match_total</c> (этап 5.2): сумма часов таблицы лабораторных работ (3.3) или практических занятий
-/// (3.4) равна часам документа этого вида за все семестры. Вид — по месту правила в схеме. Ошибка.
+/// (3.4) равна часам документа этого вида. Практику сверяем по семестрам выбранных тем.
 /// </summary>
 public sealed class ClassHoursMatchTotal : IValidationRule
 {
@@ -119,6 +123,33 @@ public sealed class ClassHoursMatchTotal : IValidationRule
     public IEnumerable<DocumentValidationError> Check(RuleContext context)
     {
         if (context.Value.ValueKind != JsonValueKind.Array) yield break;
+        var semesters = DocumentSemesters.Of(context.Payload, context.Facts);
+        if (context.Path == "/practical_classes" && context.Payload.ValueKind == JsonValueKind.Object &&
+            context.Payload.TryGetProperty("thematic_plan", out var plan) && plan.ValueKind == JsonValueKind.Array)
+        {
+            var topics = JsonArray.Create(plan)!;
+            var lessons = JsonArray.Create(context.Value)!;
+            var totals = new Dictionary<int, long>();
+            for (var i = 0; i < lessons.Count; i++)
+            {
+                if (lessons[i] is not JsonObject lesson) continue;
+                if (PracticeHours.Resolve(topics, lesson) is not { } index)
+                {
+                    yield return new($"{context.Path}/{i}/topic_id", $"Занятие в строке {i + 1}: выберите тему из тематического плана (3.1)");
+                    continue;
+                }
+                if (PracticeHours.Number(topics[index]!.AsObject(), "semester") is { } semester)
+                    totals[semester] = totals.GetValueOrDefault(semester) + (PracticeHours.Number(lesson, "hours") ?? 0);
+            }
+            if (topics.OfType<JsonObject>().Any(t => PracticeHours.Number(t, "semester") is not null))
+            {
+                foreach (var s in semesters)
+                    if (totals.GetValueOrDefault(s.Semester) != s.Practice)
+                        yield return new(context.Path,
+                            $"{s.Semester} семестр: практические занятия в 3.4 — {totals.GetValueOrDefault(s.Semester)} ч, по распределению часов {s.Practice} ч");
+                yield break;
+            }
+        }
         (string Title, Func<DisciplineSemesterDetails, int> Hours)? kind = context.Path switch
         {
             "/lab_works" => ("Лабораторные работы", s => s.LabHours),
@@ -128,7 +159,7 @@ public sealed class ClassHoursMatchTotal : IValidationRule
         if (kind is not var (title, hours)) yield break;
         var byTable = context.Value.EnumerateArray().Sum(item =>
             item.ValueKind == JsonValueKind.Object && item.TryGetProperty("hours", out var h) && h.TryGetInt32(out var n) ? n : 0);
-        var byPlan = DocumentSemesters.Of(context.Payload, context.Facts).Sum(hours);
+        var byPlan = semesters.Sum(hours);
         if (byTable != byPlan)
             yield return new(context.Path, $"{title}: по таблице {byTable} ч, по распределению часов {byPlan} ч");
     }

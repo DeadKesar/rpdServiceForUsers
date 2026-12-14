@@ -1,3 +1,8 @@
+.practice-topic {
+    min-width: 14rem;
+    max-width: 26rem;
+}
+
 .book-list {
     border-collapse: separate;
     border-spacing: 0;

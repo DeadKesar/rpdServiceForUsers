@@ -265,6 +265,46 @@ public class ValidationRulesTests
     }
 
     [Fact]
+    public void Practice_hours_must_match_each_semester_even_if_the_total_matches()
+    {
+        var rules = new ValidationRuleSet(All, TimeProvider.System);
+        var schema = JsonDocument.Parse(Rpd).RootElement;
+        JsonElement Payload(int section) => JsonDocument.Parse($$"""
+            { "thematic_plan": [
+                { "section_number": 1, "semester": 1, "hours": { "lectures": 16, "self_study": 40, "practice": 7 } },
+                { "section_number": 2, "semester": 2, "hours": { "lectures": 8, "self_study": 20, "lab_hours": 16, "practice": 9 } } ],
+              "practical_classes": [
+                { "number": "1", "section_number": 1, "hours": 10 },
+                { "number": "2", "section_number": {{section}}, "hours": 6 } ] }
+            """).RootElement;
+
+        // Все 16 часов приходятся на первый семестр. Старое распределение 7 + 9 в темах не учитывается.
+        Assert.DoesNotContain(rules.Run(schema, Payload(1), Facts, Registry.FindSchema, new HashSet<string>()),
+            e => e.Path.StartsWith("/thematic_plan") || e.Path.StartsWith("/practical_classes"));
+        var errors = rules.Run(schema, Payload(2), Facts, Registry.FindSchema, new HashSet<string>())
+            .Where(e => e.Path.StartsWith("/practical_classes") && e.Level == IssueLevels.Error).ToList();
+        Assert.Contains(errors, e => e.Message.Contains("1 семестр") && e.Message.Contains("10") && e.Message.Contains("16"));
+        Assert.Contains(errors, e => e.Message.Contains("2 семестр") && e.Message.Contains("6"));
+        Assert.DoesNotContain(rules.Run(schema, Payload(2), Facts, Registry.FindSchema, new HashSet<string>(), onSave: true),
+            e => e.Path.StartsWith("/practical_classes"));
+    }
+
+    [Fact]
+    public void Practice_in_a_section_with_multiple_topics_requires_an_unambiguous_link()
+    {
+        var payload = JsonDocument.Parse("""
+            { "thematic_plan": [
+                { "section_number": 1, "semester": 1, "topic_id": "566f7136-c855-40ae-bf36-71290773fbe2" },
+                { "section_number": 1, "semester": 1, "topic_id": "d082d967-0e14-486e-b9a4-f5ca8c723e02" } ],
+              "practical_classes": [ { "number": "1", "section_number": 1, "hours": 16 } ] }
+            """).RootElement;
+        var context = new RuleContext("/practical_classes", payload.GetProperty("practical_classes"), payload, Facts, Now);
+
+        Assert.Contains(new ClassHoursMatchTotal().Check(context),
+            e => e.Path.StartsWith("/practical_classes/0") && e.Level == IssueLevels.Error);
+    }
+
+    [Fact]
     public void Class_tables_match_document_hours_of_their_kind()
     {
         // По плану: практических 16 ч (1 семестр), лабораторных 16 ч (2 семестр).

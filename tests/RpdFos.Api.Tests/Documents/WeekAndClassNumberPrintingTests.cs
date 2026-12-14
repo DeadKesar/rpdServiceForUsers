@@ -51,6 +51,28 @@ public class WeekAndClassNumberPrintingTests
     }
 
     [Fact]
+    public void Thematic_plan_prints_sums_by_selected_topic_instead_of_stale_practice_hours()
+    {
+        var body = Print("""
+            { "thematic_plan": [
+                { "section_number": 1, "section_title": "Введение", "semester": 1, "topic_title": "Введение", "hours": { "practice": 7 } },
+                { "section_number": 2, "section_title": "Модели", "semester": 1, "topic_title": "Методы", "hours": { "practice": 7 },
+                  "topic_id": "566f7136-c855-40ae-bf36-71290773fbe2" },
+                { "section_number": 2, "section_title": "Модели", "semester": 1, "topic_title": "Выводы", "hours": { "practice": 2 },
+                  "topic_id": "d082d967-0e14-486e-b9a4-f5ca8c723e02" } ],
+              "practical_classes": [
+                { "number": "1–3", "section_number": 1, "title": "Основы", "hours": 6 },
+                { "number": "4", "section_number": 2, "title": "Метод 1", "hours": 2, "topic_id": "566f7136-c855-40ae-bf36-71290773fbe2" },
+                { "number": "5–6", "section_number": 2, "title": "Итоги", "hours": 4, "topic_id": "d082d967-0e14-486e-b9a4-f5ca8c723e02" },
+                { "number": "7–8", "section_number": 2, "title": "Метод 2", "hours": 4, "topic_id": "566f7136-c855-40ae-bf36-71290773fbe2" } ] }
+            """);
+
+        var table = body.Descendants<Table>().Single(t => t.InnerText.Contains("Раздел дисциплины"));
+        Assert.Equal(["6", "10", "16", "16"], PartitionPrintingTests.Rows(table).Select(row => row[6]));
+        Assert.Equal(["6", "2", "4", "4", "16"], Rows(body, "Метод 1").Select(row => row[3]));
+    }
+
+    [Fact]
     public void Class_numbers_are_printed_as_entered_in_both_tables()
     {
         var body = Print("""

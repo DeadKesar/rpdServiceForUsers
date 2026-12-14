@@ -121,6 +121,15 @@ public sealed class DocumentEditing(
                 .Concat(PlanFields.FollowContactHours(payload, updated)).ToList();
         corrections.AddRange(followed);
 
+        var recalculate = section is "thematic_plan" or "practical_classes" &&
+            properties.TryGetProperty("practical_classes", out _) && properties.TryGetProperty("thematic_plan", out _);
+        if (recalculate)
+        {
+            // Зафиксировать старые однозначные связи до добавления второй темы или удаления прежней.
+            if (section == "thematic_plan" && payload["thematic_plan"] is JsonArray original)
+                PracticeHours.Calculate(original, updated["practical_classes"] as JsonArray, bind: true);
+            PracticeHours.Apply(updated);
+        }
         var updatedJson = updated.ToJsonString(Json);
         var element = JsonDocument.Parse(updatedJson).RootElement;
         var errors = validator.Validate(schemaJson, element, ValidationMode.Draft);
@@ -161,7 +170,7 @@ public sealed class DocumentEditing(
 
         var metadata = DocumentMetadata.Build(schemaJson, element, document.Status, facts, validator, rules, registry.FindSchema);
         return new(null, [], metadata.Sections.Single(s => s.Key == section), metadata.Sections, metadata.HiddenPaths,
-            followed.Count > 0 ? element : null);
+            followed.Count > 0 || recalculate ? element : null);
     }
 
     // Замечания к записям списков следуют за своей записью (этап 8, A14); удалена запись — замечание остаётся, с признаком.

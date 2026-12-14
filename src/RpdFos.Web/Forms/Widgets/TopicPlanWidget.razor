@@ -1,11 +1,16 @@
 @using System.Text.Json
 @using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
 @inherits FieldBase
 
 @* Тематический план: темы по разделам, часы по видам занятий против плана, индикаторы из выбранных в «Компетенциях».
    У тем новых шаблонов есть семестр (этап 5.2): выбирается из семестров трудоёмкости документа, у дисциплины одного
    семестра ставится сам; сводка и сверка часов — по семестрам. *@
 <div class="mb-3">
+    @if (Context.HasPracticeTopics && !Context.IsHidden("/practical_classes"))
+    {
+        <p class="form-text">Часы практики по каждой теме рассчитываются автоматически. Выберите тему и укажите часы в разделе 3.4 «Практические занятия».</p>
+    }
     @if (BySemester)
     {
         @* Узкий экран: таблица прокручивается в обёртке, а не рвёт слова по буквам (общее правило — app.css). *@
@@ -132,7 +137,12 @@
                 {
                     <div class="col-6 col-md-3">
                         <label class="form-label small">@title</label>
-                        @if (Absent(topic, key))
+                        @if (key == "practice" && Context.HasPracticeTopics)
+                        {
+                            <input class="form-control form-control-sm" value="@Number(hours[key])" readonly
+                                   title="Сумма часов занятий по этой теме из раздела 3.4" />
+                        }
+                        else if (Absent(topic, key))
                         {
                             @* Вида занятий в семестре темы по распределению часов нет. *@
                             <input class="form-control form-control-sm" value="–" disabled title="В этом семестре по распределению часов таких занятий нет" />
@@ -242,9 +252,12 @@
         BySemester && DocumentSemesters.FirstOrDefault(s => Number(s["semester"]) == Number(topic["semester"])) is { } semester &&
         Number(semester[key]) == 0;
 
-    // У дисциплины одного семестра он ставится сам и не показывается: так и у тем, добавленных до исправления часов.
     protected override void OnParametersSet()
     {
+        // Закрепляем связи старых тем до изменения номеров и удаления строк, не вызывая автосохранение.
+        if (Context.HasPracticeTopics) PracticeHours.Apply(Context.Payload);
+
+        // У дисциплины одного семестра он ставится сам и не показывается, в том числе после исправления часов.
         if (!BySemester || ReadOnly || DocumentSemesters is not [var only]) return;
         var number = Number(only["semester"]);
         var changed = false;
@@ -263,7 +276,7 @@
         else topic.Remove("semester");
         if (topic["hours"] is JsonObject hours)
             foreach (var (key, _) in HourKinds.Where(k => Absent(topic, k.Key)))
-                hours.Remove(key);
+                if (key != "practice" || !Context.HasPracticeTopics) hours.Remove(key);
         Context.Changed($"{Path}/{index}/semester");
     }
 
@@ -326,6 +339,7 @@
     {
         var rows = EnsureArray();
         var topic = new JsonObject { ["section_number"] = rows.Count + 1, ["hours"] = new JsonObject() };
+        if (Context.HasPracticeTopics) topic["topic_id"] = Guid.NewGuid().ToString();
         // Семестр новой темы — как у предыдущей, первой — первый семестр дисциплины.
         if (BySemester && (rows.OfType<JsonObject>().LastOrDefault()?["semester"] is JsonValue last ? Number(last) :
                 DocumentSemesters.Select(s => Number(s["semester"])).FirstOrDefault()) is var semester and > 0)

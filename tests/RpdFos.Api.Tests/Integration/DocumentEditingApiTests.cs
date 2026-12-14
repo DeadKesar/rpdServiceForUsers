@@ -76,6 +76,37 @@ public class DocumentEditingApiTests(DatabaseFixture app)
     }
 
     [Fact]
+    public async Task Saving_practical_classes_recalculates_stored_and_returned_topic_hours()
+    {
+        var (client, _) = await DocumentData.UserAsync(app);
+        var created = await DocumentData.CreateAsync(app, client, (await DocumentData.PublishedTemplateAsync(app)).Id, "Б1.О.10");
+        var id = created.Document.Id;
+        var topics = await DocumentData.PatchAsync(client, id, "thematic_plan", created.Document.Version, JsonNode.Parse("""
+            [ { "section_number": 1, "semester": 1, "topic_title": "Введение в моделирование", "hours": { "lectures": 4 } } ]
+            """));
+        var saved = await DocumentData.PatchAsync(client, id, "practical_classes", topics.Version, JsonNode.Parse("""
+            [ { "number": "1", "section_number": 1, "title": "Основы", "hours": 2 },
+              { "number": "2–4", "section_number": 1, "title": "Построение модели", "hours": 6 } ]
+            """));
+
+        var plan = JsonNode.Parse(saved.Payload!.Value.GetProperty("thematic_plan").GetRawText())!;
+        Assert.Equal(8, (int)plan[0]!["hours"]!["practice"]!);
+        await app.WithDbAsync(async db =>
+        {
+            var stored = JsonNode.Parse((await db.Documents.SingleAsync(d => d.Id == id)).Payload)!;
+            Assert.Equal(8, (int)stored["thematic_plan"]![0]!["hours"]!["practice"]!);
+        });
+
+        // Старый клиент отправляет практику вместе с изменёнными часами лекций.
+        plan[0]!["hours"]!["practice"] = 7;
+        plan[0]!["hours"]!["lectures"] = 6;
+        var edited = await DocumentData.PatchAsync(client, id, "thematic_plan", saved.Version, plan);
+        var hours = edited.Payload!.Value.GetProperty("thematic_plan")[0].GetProperty("hours");
+        Assert.Equal(8, hours.GetProperty("practice").GetInt32());
+        Assert.Equal(6, hours.GetProperty("lectures").GetInt32());
+    }
+
+    [Fact]
     public async Task Stale_version_is_409_and_payload_is_kept()
     {
         var (client, _) = await DocumentData.UserAsync(app);
