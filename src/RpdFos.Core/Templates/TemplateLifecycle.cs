@@ -68,6 +68,10 @@ public sealed class TemplateLifecycle(AppDbContext db, DocumentTypeRegistry regi
         var last = await db.DocumentTemplates.IgnoreQueryFilters()
             .Where(t => t.LineageId == published.LineageId).MaxAsync(t => t.Revision, ct);
         var revision = published.CreateRevision(last + 1, createdBy);
+        // Только новая редакция ФОС получает распределение по паспорту. Снимок основы нужен прежним документам.
+        if (published.Type == TemplateTypes.Fos &&
+            System.Text.Json.Nodes.JsonNode.Parse(published.Schema)?["$id"]?.GetValue<string>() == "https://stankin.ru/schemas/fos/v1.json")
+            revision.Schema = registry.Get(DocumentTypeRegistry.Fos).SchemaJson;
         db.DocumentTemplates.Add(revision);
         db.AuditLog.Add(AuditLogEntry.ForTemplate(revision, AuditEvents.TemplateRevisionCreated, createdBy, clock.GetUtcNow()));
         await db.SaveChangesAsync(ct);

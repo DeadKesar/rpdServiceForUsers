@@ -167,9 +167,22 @@ public class FosRulesTests
         Assert.Contains(issues, i => i.Path == "/passport/indicators/0/tasks/0" &&
                                      i.Message == "Индикатор УК-1.1: в группе «Раздел 1» нет заданий № 5, 6");
         Assert.Contains(issues, i => i.Path == "/passport/indicators/1/tasks/0" &&
-                                     i.Message == "Индикатор УК-1.2: в группе «Раздел 1» нет заданий начиная с № 9");
+                                     i.Message == "Индикатор УК-1.2: в группе «Раздел 1» нет заданий № 9");
         Assert.Contains(issues, i => i.Path == "/passport/indicators/2/tasks/0" &&
-                                     i.Message == "Индикатор ПК-2.1: в группе «Раздел 1» нет заданий до № 0");
+                                     i.Message == "Индикатор ПК-2.1: в группе «Раздел 1» нет заданий № 0");
+        Assert.Equal(2, issues.Count(i => i.Path == "/passport/indicators"));
+    }
+
+    [Theory]
+    [InlineData("\"from\": 2")]
+    [InlineData("\"to\": 2")]
+    [InlineData("\"from\": 3, \"to\": 1")]
+    [InlineData("\"from\": 1, \"to\": 2147483647")]
+    public void A_missing_single_number_or_invalid_range_is_never_ignored(string bounds)
+    {
+        var passport = GoodPassport.Replace("\"from\": 3, \"to\": 3", bounds);
+        var issues = Run(new FosPassportConsistent(), Fos(bank: Group("Раздел 1", "questions", "current", [1, 3]), passport: passport));
+        Assert.Contains(issues, i => i.Path == "/passport/indicators/1/tasks/0");
     }
 
     [Fact]

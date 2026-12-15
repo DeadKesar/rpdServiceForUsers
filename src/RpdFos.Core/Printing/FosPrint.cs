@@ -301,10 +301,10 @@ internal static class FosPrint
     {
         var group = groups.FirstOrDefault(g => g.Name == Text(reference, "group"));
         if (group is null) yield break;
-        var low = Int(reference, "from") ?? Int(reference, "to") ?? 1;
-        var high = Int(reference, "to") ?? Int(reference, "from") ?? int.MaxValue;
+        var low = Int(reference, "from");
+        var high = Int(reference, "to");
         foreach (var number in group.Tasks.Select(t => Int(t, "number")).OfType<int>())
-            if (number >= low && number <= high)
+            if (FosDistribution.Contains(low, high, number))
                 yield return (group, number);
     }
 

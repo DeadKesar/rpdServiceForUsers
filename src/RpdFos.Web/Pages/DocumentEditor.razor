@@ -10,6 +10,7 @@
 @using Microsoft.AspNetCore.Components.WebAssembly.Authentication
 @using RpdFos.Web.Documents
 @using RpdFos.Web.Models
+@using RpdFos.Core.Documents
 @inject HttpClient Http
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -88,6 +89,29 @@ else
                     </ul>
                 </details>
             }
+        </div>
+    }
+
+    @if (details.Editable && details.Schema.TryGetProperty("$id", out var schemaId)
+        && schemaId.GetString() == "https://stankin.ru/schemas/fos/v2.json"
+        && payload?["task_bank"] is JsonArray bank && bank.OfType<JsonObject>().Any(b => b.ContainsKey("section_number")))
+    {
+        <div class="alert alert-info">
+            <strong>Перенос распределения из прежней версии ФОС</strong>
+            <p>В этой копии останутся назначения таблицы 1 и ручные строки таблицы 2.
+                После подтверждения прежние номера разделов у групп будут удалены.</p>
+            <ul>
+                @foreach (var item in FosDistribution.Preview(payload))
+                {
+                    <li>«@item.Group» (прежний раздел @item.OldSection). @item.Reason
+                        @if (item.Unassigned.Length > 0)
+                        {
+                            <span>Останутся без раздела задания № @string.Join(", ", item.Unassigned).</span>
+                        }
+                    </li>
+                }
+            </ul>
+            <button class="btn btn-sm btn-primary" disabled="@(busy || conflict)" @onclick="MigrateFosAsync">Перенести в паспорт</button>
         </div>
     }
 
@@ -1023,6 +1047,14 @@ else
         await ChangeStatusAsync("refresh-from-rpd", new { version }, "Данные РПД обновлены.", r => r.Notice ?? "Данные РПД обновлены.");
     }
 
+    private async Task MigrateFosAsync()
+    {
+        if (!await SaveSectionAsync()) return;
+        if (!await confirm.AskAsync("Применить показанные назначения и убрать прежние номера разделов у групп? " +
+                "Нераспределённые задания потребуется разобрать вручную.", "Перенос в паспорт")) return;
+        await ChangeStatusAsync("migrate-fos", new { version }, "Назначения перенесены в паспорт.");
+    }
+
     // «Перенумеровать» группу банка заданий ФОС (этап 7, B5): сначала сохраняется открытый раздел, затем сервер делает номера
     // сплошными и переписывает ссылки паспорта; документ перечитывается — виджеты видят новые номера.
     private async Task RenumberBankAsync(string group)
@@ -1336,8 +1368,8 @@ else
         bool IsCurrentCheck() => seq == checks && at == edits && section == current;
         try
         {
-            var value = JsonDocument.Parse(payload[section]?.ToJsonString() ?? "null").RootElement;
-            var response = await Http.PostAsJsonAsync($"api/documents/{Id}/sections/{section}/check", new { version, value });
+            var response = await Http.PostAsJsonAsync($"api/documents/{Id}/sections/{section}/check",
+                DocumentSaveSession.SectionRequest(version, section, payload));
             if (!response.IsSuccessStatusCode)
             {
                 if (IsCurrentCheck() && !busy && retryAction is null

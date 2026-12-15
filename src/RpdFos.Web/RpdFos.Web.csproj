@@ -10,10 +10,13 @@
   <ItemGroup>
     <!-- В браузере и на сервере занятия связываются с темами по одному правилу. -->
     <Compile Include="../RpdFos.Core/Documents/PracticeHours.cs" Link="Forms/PracticeHours.cs" />
+    <Compile Include="../RpdFos.Core/Documents/FosDistribution.cs" Link="Forms/FosDistribution.cs" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.13" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.13" PrivateAssets="all" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly.Authentication" Version="10.0.13" />
     <PackageReference Include="Microsoft.Extensions.Http" Version="10.0.13" />
+    <!-- Исправление GHSA-rqwp-67g9-2w53 в транзитивной зависимости Blazor. -->
+    <PackageReference Include="Microsoft.Extensions.Validation" Version="10.0.16" />
     <!-- Редактор форматированного текста (RadzenHtmlEditor): MIT, свой JS в пакете — без внешних CDN.
          В документах — только полужирный, курсив, списки и таблицы; разметку на сервере чистит санитайзер.
          Версия точная: свои функции таблиц (wwwroot/js/rpdfos-tables.js) заменяют функции Radzen по имени,

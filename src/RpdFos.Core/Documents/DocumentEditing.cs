@@ -57,10 +57,11 @@ public sealed class DocumentEditing(
     /// присланному содержимому. Документ, версия, снимки, история и журнал аудита не меняются; ошибки черновика —
     /// в ответе вместе с разделами.
     /// </param>
+    /// <param name="passport">При правке банка ФОС обе таблицы можно передать с банком для сохранения одной версией.</param>
     public async Task<SectionUpdateResult> UpdateSectionAsync(
         Document document, string section, JsonElement value, Guid editorId, CancellationToken ct = default,
         DocumentEditScope scope = DocumentEditScope.Content, bool confirmReturn = false, bool checkOnly = false,
-        IReadOnlyList<string>? editorRoles = null)
+        IReadOnlyList<string>? editorRoles = null, JsonElement? passport = null)
     {
         var schemaJson = await SchemaAsync(document, ct);
         var schema = JsonDocument.Parse(schemaJson).RootElement;
@@ -70,7 +71,8 @@ public sealed class DocumentEditing(
             return new(SectionUpdateProblem.UnknownSection, [], null);
 
         var facts = (await DisciplineFacts.LoadForAsync(db, document, ct))!;
-        if (!ConditionalSections.IsVisible(sectionSchema, DocumentSemesters.Of(JsonDocument.Parse(document.Payload).RootElement, facts)))
+        var semesters = DocumentSemesters.Of(JsonDocument.Parse(document.Payload).RootElement, facts);
+        if (!ConditionalSections.IsVisible(sectionSchema, semesters))
             return new(SectionUpdateProblem.HiddenSection, [], null);
         if (value.ValueKind == JsonValueKind.Undefined)
             return new(SectionUpdateProblem.Invalid, [new($"/{section}", "Передайте значение раздела в поле value")], null);
@@ -97,9 +99,26 @@ public sealed class DocumentEditing(
         if (sanitized is not null) updated[section] = sanitized;
         else updated.Remove(section);
 
+        // Одно сохранение банка и ссылок обеих таблиц исключает промежуточную версию с оборванными связями.
+        var withPassport = false;
+        if (passport is { } supplied)
+        {
+            if (document.Type != TemplateTypes.Fos || section != FosBank.BankSection ||
+                !properties.TryGetProperty(FosBank.PassportSection, out var passportSchema) ||
+                supplied.ValueKind != JsonValueKind.Object)
+                return new(SectionUpdateProblem.Invalid, [new("/passport", "Паспорт можно передать только с банком заданий ФОС")], null);
+            if (!ConditionalSections.IsVisible(passportSchema, semesters))
+                return new(SectionUpdateProblem.HiddenSection, [], null);
+            updated["passport"] = Sanitize(JsonNode.Parse(supplied.GetRawText()), passportSchema, schema, 0, _ => false);
+            withPassport = !JsonNode.DeepEquals(payload["passport"], updated["passport"]);
+            if (withPassport && scope == DocumentEditScope.PlanOnly)
+                return new(SectionUpdateProblem.ReadOnlyChanged, [new("/passport", PlanOnlyChanged)], null);
+        }
+
         // Поля из плана и закрытые статусом: присланное должно совпасть с тем, что уже в документе. Поля плана
         // открыты исправляющему (методист, администратор), закрытые статусом — нет.
-        bool InSection(string p) => p == $"/{section}" || p.StartsWith($"/{section}/", StringComparison.Ordinal);
+        bool InSection(string p) => p == $"/{section}" || p.StartsWith($"/{section}/", StringComparison.Ordinal)
+            || withPassport && (p == "/passport" || p.StartsWith("/passport/", StringComparison.Ordinal));
         var planPaths = PlanFields.Paths(schema, registry.FindSchema).Where(InSection).ToList();
         var locked = DocumentMetadata.ReadOnly(schema, document.Status, registry.FindSchema).Where(InSection)
             .Where(p => scope == DocumentEditScope.Content || !planPaths.Contains(p));
@@ -135,7 +154,7 @@ public sealed class DocumentEditing(
         var errors = validator.Validate(schemaJson, element, ValidationMode.Draft);
         // Правила об ошибках в самих данных (год издания в будущем) не дают сохранить и черновик — в этом разделе.
         var wrong = errors.Count > 0 ? errors : rules.Run(schema, element, facts, registry.FindSchema, new HashSet<string>(), onSave: true)
-            .Where(e => DocumentSubmission.Section(e.Path) == section).ToList();
+            .Where(e => InSection(e.Path)).ToList();
         if (checkOnly)
         {
             // Состояние разделов — по присланному, как если бы его сохранили: рамки и индикаторы без сохранения.
@@ -155,6 +174,7 @@ public sealed class DocumentEditing(
 
         await images.LinkAsync(document.Id, imagesToLink, ct);
         await RemapCommentsAsync(document.Id, section, payload[section], updated[section], apply: true, ct);
+        if (withPassport) await RemapCommentsAsync(document.Id, "passport", payload["passport"], updated["passport"], apply: true, ct);
         if (scope == DocumentEditScope.PlanOnly) document.CorrectPlanFields(updatedJson);
         else if (document.Edit(updatedJson) is { } previous) history.StatusChanged(document, previous, editorId);
         var now = clock.GetUtcNow();

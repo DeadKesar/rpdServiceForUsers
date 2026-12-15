@@ -13,6 +13,7 @@ using RpdFos.Core.Data.Entities;
 using RpdFos.Core.Documents;
 using RpdFos.Core.DocumentTypes;
 using RpdFos.Core.Printing;
+using RpdFos.Core.Templates;
 using Xunit;
 using static RpdFos.Api.Tests.Integration.DocumentCircles;
 using S = RpdFos.Core.Documents.DocumentStatuses;
@@ -586,6 +587,26 @@ public class FosCreationApiTests(DatabaseFixture fixture) : AssignmentTestBase(f
     }
 
     [Fact]
+    public async Task Bank_editor_saves_the_bank_and_both_passport_tables_in_one_version()
+    {
+        var (author, fos, version) = await FosWithBankAsync("Б1.О.11");
+        var payload = JsonNode.Parse((await DetailsAsync(author, fos.Document.Id)).Payload.GetRawText())!.AsObject();
+        Assert.True(FosDistribution.Rename(payload, "Вопросы к зачёту", "Вопросы"));
+        FosDistribution.RemoveLinks(payload, "Вопросы", 3);
+        payload["task_bank"]![0]!["tasks"]!.AsArray().RemoveAt(1);
+
+        var request = RpdFos.Web.Documents.DocumentSaveSession.SectionRequest(version, "task_bank", payload);
+        var response = await author.PatchAsJsonAsync(Url(fos, "sections/task_bank"), request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var saved = await DetailsAsync(author, fos.Document.Id);
+        Assert.Equal(version + 1, saved.Document.Version);
+        var actual = JsonNode.Parse(saved.Payload.GetRawText())!;
+        Assert.True(JsonNode.DeepEquals(payload["passport"], actual["passport"]));
+        Assert.Equal("Вопросы", (string?)actual["task_bank"]![0]!["group"]);
+        Assert.Equal(3, actual["task_bank"]![0]!["tasks"]!.AsArray().Count);
+    }
+
+    [Fact]
     public async Task Task_bank_rejects_non_positive_numbers()
     {
         var (author, fos, version) = await FosWithBankAsync("Б1.О.11");
@@ -638,6 +659,58 @@ public class FosCreationApiTests(DatabaseFixture fixture) : AssignmentTestBase(f
             Assert.All(left, e => Assert.Equal(JsonValueKind.Null, e.GetProperty("rule").ValueKind));
         }
         else Assert.True(again.IsSuccessStatusCode, $"{(int)again.StatusCode}");
+    }
+
+    [Fact]
+    public async Task Only_a_copy_on_the_new_schema_can_migrate_the_old_bank()
+    {
+        var (author, _) = await AccountAsync(App, AppRoles.Teacher);
+        var rpd = await FilledRpdAsync(author, (await DocumentData.PublishedTemplateAsync(App)).Id, "Б1.О.11");
+        var template = await FosTemplateAsync();
+        const string oldId = "https://stankin.ru/schemas/fos/v1.json";
+        const string newId = "https://stankin.ru/schemas/fos/v2.json";
+        await App.WithDbAsync(async db =>
+        {
+            var old = await db.DocumentTemplates.SingleAsync(t => t.Id == template.Id);
+            var schema = JsonNode.Parse(old.Schema)!;
+            schema["$id"] = oldId;
+            var group = schema["properties"]!["task_bank"]!["items"]!;
+            group["if"] = JsonNode.Parse("""{"required":["kind"],"properties":{"kind":{"const":"tests"}}}""");
+            group["then"] = JsonNode.Parse("""{"required":["section_number"]}""");
+            old.Schema = schema.ToJsonString();
+            await db.SaveChangesAsync();
+
+            var lifecycle = new TemplateLifecycle(db, new DocumentTypeRegistry(), TimeProvider.System);
+            var revision = await lifecycle.CreateRevisionAsync(old, old.CreatedBy!.Value);
+            Assert.Equal(newId, (string?)JsonNode.Parse(revision.Schema)!["$id"]);
+        });
+
+        var source = await CreatedAsync(author, template.Id, rpd.Document.DisciplineId, rpd.Document.Id);
+        var bank = await DocumentData.PatchAsync(author, source.Document.Id, "task_bank", source.Document.Version, JsonNode.Parse(BankSample));
+        var saved = await DocumentData.PatchAsync(author, source.Document.Id, "passport", bank.Version, JsonNode.Parse(PassportSample));
+        Assert.Equal(HttpStatusCode.Conflict, (await Migrate(source.Document.Id, saved.Version)).StatusCode);
+
+        // Черновик занимает свою линию редакций, копия создаётся по другому опубликованному шаблону.
+        var response = await author.PostAsJsonAsync("/api/documents", new CreateDocumentRequest(
+            (await FosTemplateAsync()).Id, rpd.Document.DisciplineId, source.Document.Id, rpd.Document.Id));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var copy = (await response.Content.ReadFromJsonAsync<DocumentDetails>())!;
+        Assert.Equal(newId, copy.Schema.GetProperty("$id").GetString());
+        Assert.Equal(1, copy.Payload.GetProperty("task_bank")[1].GetProperty("section_number").GetInt32());
+        Assert.Equal(HttpStatusCode.Conflict, (await Migrate(copy.Document.Id, copy.Document.Version - 1)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Migrate(copy.Document.Id, copy.Document.Version)).StatusCode);
+        var migrated = await DetailsAsync(author, copy.Document.Id);
+        Assert.False(migrated.Payload.GetProperty("task_bank")[1].TryGetProperty("section_number", out _));
+        Assert.True(JsonElement.DeepEquals(copy.Payload.GetProperty("passport").GetProperty("indicators"),
+            migrated.Payload.GetProperty("passport").GetProperty("indicators")));
+        Assert.Equal(HttpStatusCode.Conflict, (await Migrate(copy.Document.Id, migrated.Document.Version)).StatusCode);
+        var original = await DetailsAsync(author, source.Document.Id);
+        Assert.Equal(oldId, original.Schema.GetProperty("$id").GetString());
+        Assert.Equal(saved.Version, original.Document.Version);
+        Assert.Equal(1, original.Payload.GetProperty("task_bank")[1].GetProperty("section_number").GetInt32());
+
+        Task<HttpResponseMessage> Migrate(Guid id, int version) =>
+            author.PostAsJsonAsync($"/api/documents/{id}/migrate-fos", new DocumentVersionRequest(version));
     }
 
     private static Task<HttpResponseMessage> RenumberAsync(HttpClient client, Guid documentId, int version, string group) =>

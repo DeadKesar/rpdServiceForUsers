@@ -1,5 +1,6 @@
 @using System.Text.Json
 @using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
 @inherits FieldBase
 
 @* Банк заданий ФОС (этап 7, B5; FR-DOC-22): именованные группы — вопросы, задания или тесты, с видом контроля, разделом РПД
@@ -10,7 +11,7 @@
 <div class="mb-3">
     <label class="form-label">@Title</label>
     <p class="text-muted small mb-2">
-        Паспорт ссылается на группу по названию и номерам заданий: после переименования группы исправьте ссылки в паспорте.
+        При переименовании группы ссылки в паспорте обновляются автоматически.
         Номер задания не меняется сам — после удаления в нумерации остаётся пропуск, «Перенумеровать» убирает его и
         переписывает ссылки паспорта.
     </p>
@@ -30,27 +31,23 @@
                 {
                     <button class="btn btn-sm btn-outline-secondary" type="button" disabled="@(Context.RenumberBank is null || IsContinuous(tasks) || string.IsNullOrEmpty(Text(block["group"])))"
                             title="@RenumberTitle(tasks)" @onclick="() => RenumberAsync(block)">Перенумеровать</button>
-                    @if (removing == block)
-                    {
-                        <span class="small">Удалить группу и её задания (@tasks.Count)?</span>
-                        <button class="btn btn-sm btn-danger" type="button" @onclick="() => RemoveGroup(block)">Да</button>
-                        <button class="btn btn-sm btn-outline-secondary" type="button" @onclick="() => removing = null">Нет</button>
-                    }
-                    else
-                    {
-                        <button class="btn btn-sm btn-outline-secondary" type="button" title="Удалить группу"
-                                @onclick="() => AskRemoveGroup(block)">✕</button>
-                    }
+                    <button class="btn btn-sm btn-outline-secondary" type="button" title="Удалить группу"
+                            disabled="@IsDuplicate(block)" @onclick="() => RemoveAsync(block)">✕</button>
                 }
             </div>
             <div class="card-body">
                 <div class="row g-2 mb-2">
                     <div class="col-md-6">
                         <label class="form-label small mb-0">Название группы</label>
-                        <ScalarInput Context="Context" Schema="@(Prop(Items, "group"))" Parent="block" Key="group" Path="@($"{path}/group")" />
+                        <input type="text" class="form-control" readonly="@ReadOnly"
+                               @bind:get='Text(block["group"])' @bind:set="(string? value) => Rename(block, value)" />
+                        @if (renameFailed == block)
+                        {
+                            <div class="field-missing-text">Название не изменено. Введите непустое уникальное название.</div>
+                        }
                         @if (IsDuplicate(block))
                         {
-                            <div class="field-missing-text">Такое название уже есть: ссылки паспорта не различат группы.</div>
+                            <div class="field-missing-text">Такое название уже есть. При переименовании ссылки останутся у группы со старым названием. Проверьте их перед удалением.</div>
                         }
                     </div>
                     <div class="col-md-3">
@@ -63,14 +60,17 @@
                     </div>
                 </div>
                 <div class="row g-2 mb-2">
-                    <div class="col-md-3">
-                        <label class="form-label small mb-0">Раздел РПД@(Text(block["kind"]) == "tests" ? " (обязателен)" : "")</label>
-                        <ScalarInput Context="Context" Schema="@(Prop(Items, "section_number"))" Parent="block" Key="section_number" Path="@($"{path}/section_number")" />
-                        @if (SectionTitle(Number(block["section_number"])) is { } sectionTitle)
-                        {
-                            <div class="form-text">@sectionTitle</div>
-                        }
-                    </div>
+                    @if (LegacySection)
+                    {
+                        <div class="col-md-3">
+                            <label class="form-label small mb-0">Раздел РПД@(Text(block["kind"]) == "tests" ? " (обязателен)" : "")</label>
+                            <ScalarInput Context="Context" Schema="@(Prop(Items, "section_number"))" Parent="block" Key="section_number" Path="@($"{path}/section_number")" />
+                            @if (SectionTitle(Number(block["section_number"])) is { } sectionTitle)
+                            {
+                                <div class="form-text">@sectionTitle</div>
+                            }
+                        </div>
+                    }
                     <div class="col-md-9">
                         <label class="form-label small mb-0">Подзаголовок в печати</label>
                         <ScalarInput Context="Context" Schema="@(Prop(Items, "title"))" Parent="block" Key="title" Path="@($"{path}/title")" />
@@ -112,7 +112,7 @@
                             @if (!ReadOnly)
                             {
                                 <button class="btn btn-sm btn-outline-secondary" type="button" title="Удалить задание"
-                                        @onclick="() => RemoveTaskAsync(block, taskIndex)">✕</button>
+                                        disabled="@IsDuplicate(block)" @onclick="() => RemoveAsync(block, task)">✕</button>
                             }
                         </div>
                         @if (open)
@@ -172,9 +172,11 @@
 </div>
 
 @code {
-    // Открытые задания (по узлу содержимого, не по номеру: номер у задания может смениться) и группа, которую спросили удалить.
+    // Открытые задания запоминаем по узлу содержимого, поскольку номер может смениться.
     private readonly HashSet<JsonObject> opened = [];
-    private JsonObject? removing;
+    private JsonObject? renameFailed;
+    private bool LegacySection => Items.ValueKind == JsonValueKind.Object && Items.TryGetProperty("then", out var then)
+        && then.TryGetProperty("required", out var required) && required.EnumerateArray().Any(x => x.GetString() == "section_number");
 
     private JsonElement TaskItems => Items.ValueKind == JsonValueKind.Object ? ItemSchema(Prop(Items, "tasks")) : default;
 
@@ -260,17 +262,46 @@
         Context.Changed();
     }
 
-    private void AskRemoveGroup(JsonObject block)
+    private void Rename(JsonObject block, string? value)
     {
-        // Пустую группу удаляют сразу, с заданиями — после вопроса.
-        if (Tasks(block).Count == 0) RemoveGroup(block);
-        else removing = block;
+        renameFailed = null;
+        var old = Text(block["group"]);
+        var name = value?.Trim();
+        if (old == name) return;
+        if (string.IsNullOrEmpty(name) || EnsureArray().OfType<JsonObject>().Any(b => Text(b["group"]) == name))
+        {
+            renameFailed = block;
+            return;
+        }
+        if (string.IsNullOrEmpty(old) || IsDuplicate(block)) block["group"] = name;
+        else if (!FosDistribution.Rename(Context.Payload, old, name))
+        {
+            renameFailed = block;
+            return;
+        }
+        Context.Changed();
     }
 
-    private void RemoveGroup(JsonObject block)
+    private async Task RemoveAsync(JsonObject block, JsonObject? task = null)
     {
-        removing = null;
-        EnsureArray().Remove(block);
+        var group = Text(block["group"]) ?? "";
+        int? number = task is null ? null : Number(task["number"]);
+        var warning = FosDistribution.RemovalWarning(Context.Payload, group, number);
+        var question = task is null ? $"Удалить группу «{group}» и её задания ({Tasks(block).Count})?"
+            : $"Удалить задание № {number} из группы «{group}»?";
+        if (Context.Confirm is not { } confirm || !await confirm($"{question} {warning}", "Удаление из банка", true)) return;
+
+        FosDistribution.RemoveLinks(Context.Payload, group, number);
+        if (task is null)
+        {
+            opened.ExceptWith(Tasks(block));
+            EnsureArray().Remove(block);
+        }
+        else
+        {
+            opened.Remove(task);
+            block["tasks"]!.AsArray().Remove(task);
+        }
         Context.Changed();
     }
 
@@ -281,21 +312,6 @@
         var task = new JsonObject { ["number"] = Tasks(block).Select(t => Number(t["number"])).DefaultIfEmpty(0).Max() + 1, ["text"] = "" };
         tasks.Add(task);
         opened.Add(task);
-        Context.Changed();
-    }
-
-    private async Task RemoveTaskAsync(JsonObject block, int index)
-    {
-        if (block["tasks"] is not JsonArray tasks || index >= tasks.Count) return;
-        if (tasks[index] is JsonObject task && Context.Confirm is { } confirm)
-        {
-            var refs = TaskRefChoices.ReferencingPassportRows(Context.Payload["passport"], Text(block["group"]), Number(task["number"]));
-            if (refs.Count > 0 && !await confirm($"На задание ссылаются строки паспорта: {string.Join(", ", refs)}. Удалить?",
-                    "Удаление задания", true))
-                return;
-        }
-        if (tasks[index] is JsonObject current) opened.Remove(current);
-        tasks.RemoveAt(index);
         Context.Changed();
     }
 

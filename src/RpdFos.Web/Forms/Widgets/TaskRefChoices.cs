@@ -1,12 +1,13 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using RpdFos.Core.Documents;
 
 namespace RpdFos.Web.Forms.Widgets;
 
 /// <summary>
 /// Выбор заданий банка для ссылки паспорта ФОС (этап 7, B6): чистые функции над содержимым. Ссылка — <c>{ group, from?, to? }</c>:
 /// без <c>from</c> и <c>to</c> — вся группа, один номер — <c>from</c> равен <c>to</c>. Новую ссылку можно собрать только на то,
-/// что есть в банке: группа, существующий номер, существующий конец диапазона. Уже сохранённая ссылка на исчезнувшее задание
+/// что есть в банке: группа, существующий номер, диапазон без пропусков. Уже сохранённая ссылка на исчезнувшее задание
 /// остаётся (её нельзя потерять молча), но <see cref="Problem"/> её называет. Файл подключён и к тестам: в браузерном проекте
 /// иначе его не проверить.
 /// </summary>
@@ -24,7 +25,7 @@ public static class TaskRefChoices
 
     /// <summary>
     /// Ссылка на задания группы. <paramref name="from"/> и <paramref name="to"/> пусты — вся группа (в ней должны быть задания);
-    /// указан только <paramref name="from"/> — одно задание; <paramref name="to"/> без <paramref name="from"/> не бывает.
+    /// одна граница — одно задание.
     /// Отказ — null и <paramref name="error"/>: группы или номера нет в банке, конец раньше начала.
     /// </summary>
     public static JsonObject? Build(JsonNode? bank, string? group, int? from, int? to, out string? error)
@@ -35,30 +36,10 @@ public static class TaskRefChoices
             error = "Выберите группу из банка заданий.";
             return null;
         }
-        var numbers = Numbers(bank, group);
-        if (from is null && to is null)
-        {
-            if (numbers.Count == 0) error = $"В группе «{group}» нет заданий.";
-            else return new JsonObject { ["group"] = group };
-            return null;
-        }
-        if (from is null)
-        {
-            error = "Укажите первое задание диапазона.";
-            return null;
-        }
-        var last = to ?? from.Value;
-        if (!numbers.Contains(from.Value) || !numbers.Contains(last))
-        {
-            error = $"В группе «{group}» нет задания № {(numbers.Contains(from.Value) ? last : from.Value)}.";
-            return null;
-        }
-        if (last < from.Value)
-        {
-            error = "Конец диапазона раньше его начала.";
-            return null;
-        }
-        return new JsonObject { ["group"] = group, ["from"] = from.Value, ["to"] = last };
+        error = RangeProblem(group, Numbers(bank, group), from, to);
+        if (error is not null) return null;
+        if (from is null && to is null) return new JsonObject { ["group"] = group };
+        return new JsonObject { ["group"] = group, ["from"] = from ?? to, ["to"] = to ?? from };
     }
 
     /// <summary>Чем сохранённая ссылка не сходится с банком (группы или заданий нет); у верной — null.</summary>
@@ -66,12 +47,22 @@ public static class TaskRefChoices
     {
         if (reference is not JsonObject r || Text(r["group"]) is not { Length: > 0 } group) return "Не указана группа.";
         if (!Groups(bank).Contains(group)) return $"Группы «{group}» нет в банке.";
-        var numbers = Numbers(bank, group);
-        var (from, to) = (OptionalNumber(r["from"]), OptionalNumber(r["to"]));
-        if (from is null && to is null) return numbers.Count == 0 ? $"В группе «{group}» нет заданий." : null;
-        var missing = new[] { from, to }.OfType<int>().Distinct().Where(n => !numbers.Contains(n)).ToList();
-        if (missing.Count > 0) return $"В группе «{group}» нет задания № {string.Join(", ", missing)}.";
-        return from is not null && to is not null && to < from ? "Конец диапазона раньше его начала." : null;
+        return RangeProblem(group, Numbers(bank, group), OptionalNumber(r["from"]), OptionalNumber(r["to"]));
+    }
+
+    private static string? RangeProblem(string group, List<int> numbers, int? from, int? to)
+    {
+        if (FosDistribution.IsComplete(from, to, numbers)) return null;
+        if ((from ?? to) is not { } first) return $"В группе «{group}» нет заданий.";
+        if (to < from) return "Конец диапазона раньше его начала.";
+        // Первый пропуск ищем по банку, даже если верхняя граница очень велика.
+        var missing = first;
+        foreach (var number in numbers.Where(n => n >= first))
+        {
+            if (number != missing) break;
+            missing++;
+        }
+        return $"В группе «{group}» нет задания № {missing}.";
     }
 
     /// <summary>Подпись ссылки: «Вопросы к зачёту, № 1–5», «Вопросы к зачёту, № 3», «Вопросы к зачёту (все)».</summary>
@@ -91,9 +82,10 @@ public static class TaskRefChoices
 
     /// <summary>Та же ссылка уже есть в списке — повторять её не нужно.</summary>
     public static bool Contains(JsonArray references, JsonObject candidate) =>
-        references.OfType<JsonObject>().Any(r => Text(r["group"]) == Text(candidate["group"]) &&
-            OptionalNumber(r["from"]) == OptionalNumber(candidate["from"]) && (OptionalNumber(r["to"]) ?? OptionalNumber(r["from"])) ==
-            (OptionalNumber(candidate["to"]) ?? OptionalNumber(candidate["from"])));
+        references.OfType<JsonObject>().Any(r => Text(r["group"]) == Text(candidate["group"]) && Bounds(r) == Bounds(candidate));
+
+    private static (int?, int?) Bounds(JsonObject r) =>
+        (OptionalNumber(r["from"] ?? r["to"]), OptionalNumber(r["to"] ?? r["from"]));
 
     private static IEnumerable<JsonObject> Blocks(JsonNode? bank) => (bank as JsonArray ?? []).OfType<JsonObject>();
 
@@ -115,7 +107,7 @@ public static class TaskRefChoices
         {
             if (Text(r["group"]) != group) return false;
             var (from, to) = (OptionalNumber(r["from"]), OptionalNumber(r["to"]));
-            return from is null && to is null || number >= (from ?? int.MinValue) && number <= (to ?? from ?? int.MaxValue);
+            return FosDistribution.Contains(from, to, number);
         }
     }
 

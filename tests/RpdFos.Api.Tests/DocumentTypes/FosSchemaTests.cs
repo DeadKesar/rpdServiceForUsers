@@ -85,12 +85,9 @@ public class FosSchemaTests
     }
 
     [Fact]
-    public void Bank_group_needs_kind_and_form_and_tests_need_section()
+    public void Bank_group_needs_kind_and_form_but_tests_no_longer_need_section()
     {
-        // Тест без раздела: номер задания не напечатать как «раздел.номер» (П14).
-        Assert.Contains(("/task_bank/1/section_number", "Обязательное поле не заполнено"),
-            Errors(Good.Replace("\"kind\": \"tests\", \"section_number\": 1,", "\"kind\": \"tests\",")));
-        // В черновике полнота не проверяется.
+        Assert.Empty(Errors(Good.Replace("\"kind\": \"tests\", \"section_number\": 1,", "\"kind\": \"tests\",")));
         Assert.Empty(Errors(Good.Replace("\"kind\": \"tests\", \"section_number\": 1,", "\"kind\": \"tests\","), ValidationMode.Draft));
         Assert.Contains(("/task_bank/0/kind", "Значение не из списка допустимых"),
             Errors(Good.Replace("\"kind\": \"questions\"", "\"kind\": \"essays\"")));

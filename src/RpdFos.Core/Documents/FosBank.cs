@@ -105,7 +105,7 @@ public static class FosBank
         if (reference["from"] is not null && from is null || reference["to"] is not null && to is null) return Remapped.Same;
         if (from is null && to is null) return Remapped.Same;
 
-        var inside = old.Count(n => n >= (from ?? int.MinValue) && n <= (to ?? int.MaxValue));
+        var inside = old.Count(n => FosDistribution.Contains(from, to, n));
         if (inside == 0) return Remapped.Empty;
 
         var changed = false;

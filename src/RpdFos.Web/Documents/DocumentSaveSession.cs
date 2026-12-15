@@ -91,6 +91,12 @@ public sealed class DocumentSaveSession
         return true;
     }
 
+    // При переименовании и удалении обе таблицы паспорта меняются вместе с банком, с той же версией документа.
+    public sealed record SectionBody(int Version, JsonNode? Value, JsonNode? Passport, bool ConfirmReturn = false);
+
+    public static SectionBody SectionRequest(int version, string section, JsonObject payload) =>
+        new(version, payload[section]?.DeepClone(), section == "task_bank" ? payload["passport"]?.DeepClone() : null);
+
     public async Task<SectionSaveOutcome> SaveSectionAsync(
         HttpClient http,
         Guid documentId,
@@ -106,8 +112,8 @@ public sealed class DocumentSaveSession
         try
         {
             var at = Edits;
-            var value = JsonDocument.Parse(payload[section]?.ToJsonString() ?? "null").RootElement;
-            var response = await http.PatchAsJsonAsync($"api/documents/{documentId}/sections/{section}", new { version = Version, value }, ct);
+            var body = SectionRequest(Version, section, payload);
+            var response = await http.PatchAsJsonAsync($"api/documents/{documentId}/sections/{section}", body, ct);
             var problem = response.IsSuccessStatusCode ? null : await ApiErrorClassifier.ReadProblemAsync(response, ct);
             var returnProblem = problem is { ConfirmReturn: true } ? problem : null;
 
@@ -119,7 +125,7 @@ public sealed class DocumentSaveSession
 
                 response = await http.PatchAsJsonAsync(
                     $"api/documents/{documentId}/sections/{section}",
-                    new { version = Version, value, confirmReturn = true },
+                    body with { ConfirmReturn = true },
                     ct);
                 problem = response.IsSuccessStatusCode ? null : await ApiErrorClassifier.ReadProblemAsync(response, ct);
             }

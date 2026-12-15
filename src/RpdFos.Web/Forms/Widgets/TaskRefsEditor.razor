@@ -37,7 +37,7 @@
             }
         </select>
         <select class="form-select form-select-sm w-auto" aria-label="Первое задание" disabled="@(group is null)"
-                @onchange="e => { from = ParseNumber(e.Value); error = null; }">
+                @onchange="e => { from = ParseNumber(e.Value); to = null; error = null; }">
             <option value="" selected="@(from is null)">все</option>
             @foreach (var number in numbers)
             {

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://stankin.ru/schemas/fos/v1.json",
+  "$id": "https://stankin.ru/schemas/fos/v2.json",
   "title": "Фонд оценочных средств (ФОС)",
   "type": "object",
   "required": ["title_page", "linked_rpd", "competence_indicators", "passport", "approval_sheet"],
@@ -229,7 +229,7 @@
             "enum": ["questions", "tasks", "tests"],
             "x-enum-titles": { "questions": "Вопросы", "tasks": "Задания", "tests": "Тесты" }
           },
-          "section_number": { "type": "integer", "minimum": 1, "description": "Раздел РПД; у группы тестов обязателен: номер задания печатается «раздел.номер»" },
+          "section_number": { "type": "integer", "minimum": 1, "description": "Раздел группы из прежней версии ФОС. Используется при переносе назначений в паспорт", "deprecated": true },
           "semesters": {
             "type": "array",
             "items": { "type": "integer", "minimum": 1, "maximum": 12 },
@@ -255,9 +255,7 @@
               }
             }
           }
-        },
-        "if": { "required": ["kind"], "properties": { "kind": { "const": "tests" } } },
-        "then": { "required": ["section_number"] }
+        }
       }
     },
 
@@ -321,7 +319,7 @@
     },
     "task_ref": {
       "type": "object",
-      "description": "Ссылка паспорта на задания банка: группа и диапазон номеров. Без from и to — вся группа, один номер — from равен to",
+      "description": "Ссылка паспорта на задания банка: группа и диапазон номеров включительно. Без from и to — вся группа, один номер — from равен to либо указана одна граница",
       "required": ["group"],
       "properties": {
         "group": { "type": "string" },

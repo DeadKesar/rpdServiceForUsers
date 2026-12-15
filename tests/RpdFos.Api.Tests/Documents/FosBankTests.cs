@@ -123,7 +123,7 @@ public class FosBankTests
     }
 
     [Fact]
-    public void An_open_ended_range_is_remapped_by_the_end_that_is_there()
+    public void A_single_number_is_remapped_without_changing_its_representation()
     {
         var payload = Payload("2, 3, 5", Section("""[ { "group": "Вопросы", "from": 3 }, { "group": "Вопросы", "to": 3 } ]"""));
 

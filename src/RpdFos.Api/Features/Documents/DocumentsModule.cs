@@ -60,6 +60,7 @@ public class DocumentsModule : ICarterModule
         g.MapPost("/{id:guid}/refresh-from-rpd", RefreshFromRpd).RequireAuthorization(Policies.DocumentAuthors);
         // «Перенумеровать» группу банка заданий ФОС (этап 7, B5): права как у правки содержимого.
         g.MapPost("/{id:guid}/renumber-bank", RenumberBank).RequireAuthorization(Policies.DocumentAuthors);
+        g.MapPost("/{id:guid}/migrate-fos", MigrateFos).RequireAuthorization(Policies.DocumentAuthors);
         // «Предложить» оценочные средства (этап 7, B6): ничего не сохраняет — отвечает строками, которые страница добавит в форму.
         g.MapPost("/{id:guid}/means-suggestions", SuggestMeans).RequireAuthorization(Policies.DocumentAuthors);
         g.MapGet("/{id:guid}/comments", Comments);
@@ -322,7 +323,8 @@ public class DocumentsModule : ICarterModule
         var (document, editorId, scope, refusal) = await SectionEditorAsync(id, http, db, directory, review, ct);
         if (refusal is not null) return refusal;
 
-        var result = await editing.UpdateSectionAsync(document!, section, rq.Value, editorId, ct, scope, checkOnly: true);
+        var result = await editing.UpdateSectionAsync(document!, section, rq.Value, editorId, ct, scope, checkOnly: true,
+            passport: rq.Passport);
         return result.Sections is { } sections
             ? Results.Ok(new SectionChecked(sections, result.HiddenPaths ?? [], result.Errors, result.CommentMoves))
             : SectionProblem(section, result);
@@ -338,7 +340,7 @@ public class DocumentsModule : ICarterModule
         // Сравнивать будем с версией, которую видел клиент; новую проставит перехватчик сохранения.
         db.Entry(document!).Property(d => d.Version).OriginalValue = rq.Version;
         var result = await editing.UpdateSectionAsync(document!, section, rq.Value, editorId, ct, scope, rq.ConfirmReturn,
-            editorRoles: DocumentViewer.RolesOf(http.User));
+            editorRoles: DocumentViewer.RolesOf(http.User), passport: rq.Passport);
         if (result.Problem is not null) return SectionProblem(section, result);
 
         await db.SaveChangesAsync(ct);
@@ -634,6 +636,23 @@ public class DocumentsModule : ICarterModule
         await db.SaveChangesAsync(ct);
         return Results.Ok(new DocumentReviewed(
             document.Version, document.Status, DocumentStatuses.Title(document.Status), [], result.Notice));
+    }
+
+    private static async Task<IResult> MigrateFos(
+        Guid id, DocumentVersionRequest rq, HttpContext http, AppDbContext db, DirectoryAccounts directory,
+        DocumentReview review, FosPassportMigration migration, CancellationToken ct)
+    {
+        var (document, editorId, scope, refusal) = await SectionEditorAsync(id, http, db, directory, review, ct);
+        if (refusal is not null) return refusal;
+        if (scope != DocumentEditScope.Content) return Refused(document!, DocumentTransitions.EditAction);
+
+        db.Entry(document!).Property(d => d.Version).OriginalValue = rq.Version;
+        if (!await migration.ApplyAsync(document!, editorId, ct))
+            return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "Перенос недоступен",
+                detail: "Для переноса нужна копия ФОС по новому шаблону с прежними номерами разделов в банке.");
+
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new DocumentReviewed(document!.Version, document.Status, DocumentStatuses.Title(document.Status), []));
     }
 
     /// <summary>
@@ -1129,7 +1148,7 @@ public record CreateDocumentRequest(Guid TemplateId, Guid DisciplineId, Guid? Ba
 
 /// <summary>Значение раздела целиком и версия документа, которую видел клиент.</summary>
 /// <param name="ConfirmReturn">Исправляющий подтвердил возврат принятого документа автору, если исправление сделает его неполным.</param>
-public record SectionUpdateRequest(int Version, JsonElement Value, bool ConfirmReturn = false);
+public record SectionUpdateRequest(int Version, JsonElement Value, bool ConfirmReturn = false, JsonElement? Passport = null);
 
 public record DocumentVersionRequest(int Version);
 

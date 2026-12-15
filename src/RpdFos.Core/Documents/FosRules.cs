@@ -16,7 +16,7 @@ internal static partial class FosContent
     public sealed record Group(string Name, string Kind, int? Section, IReadOnlyList<int> Semesters, string Control, IReadOnlyList<int> Numbers);
 
     /// <summary>Ссылка паспорта на задания: место в содержимом, кому принадлежит и что названо.</summary>
-    public sealed record TaskReference(string Path, string Owner, string Group, int? From, int? To);
+    public sealed record TaskReference(string Path, string Owner, string? Indicator, string Group, int? From, int? To);
 
     public static JsonNode? Payload(RuleContext context) =>
         context.Payload.ValueKind == System.Text.Json.JsonValueKind.Object ? JsonNode.Parse(context.Payload.GetRawText()) : null;
@@ -53,7 +53,8 @@ internal static partial class FosContent
                     : $"Индикатор {Text(rows[i]?[owner]) ?? "?"}";
                 var tasks = (rows[i]?["tasks"] as JsonArray ?? []).ToList();
                 for (var j = 0; j < tasks.Count; j++)
-                    result.Add(new TaskReference($"/passport/{list}/{i}/tasks/{j}", who, Text(tasks[j]?["group"]) ?? "",
+                    result.Add(new TaskReference($"/passport/{list}/{i}/tasks/{j}", who,
+                        list == "indicators" ? Text(rows[i]?[owner]) : null, Text(tasks[j]?["group"]) ?? "",
                         Number(tasks[j]?["from"]), Number(tasks[j]?["to"])));
             }
         }
@@ -162,6 +163,7 @@ public sealed class FosPassportConsistent : IValidationRule
         var bank = FosContent.Bank(payload);
         var numbers = bank.GroupBy(g => g.Name).ToDictionary(g => g.Key, g => g.SelectMany(x => x.Numbers).ToHashSet());
 
+        var bound = new HashSet<string>(StringComparer.Ordinal);
         foreach (var reference in FosContent.References(payload))
         {
             if (!numbers.TryGetValue(reference.Group, out var have))
@@ -169,21 +171,27 @@ public sealed class FosPassportConsistent : IValidationRule
                 yield return new(reference.Path, $"{reference.Owner}: в банке заданий нет группы «{reference.Group}»");
                 continue;
             }
-            var (from, to) = (reference.From, reference.To);
+            var (from, to) = (reference.From ?? reference.To, reference.To ?? reference.From);
+            if (reference.Indicator is { } code && have.Any(n => FosDistribution.Contains(from, to, n)))
+                bound.Add(code);
+            if (FosDistribution.IsComplete(from, to, have)) continue;
             if (from is null && to is null)
             {
-                if (have.Count == 0) yield return new(reference.Path, $"{reference.Owner}: в группе «{reference.Group}» нет заданий");
+                yield return new(reference.Path, $"{reference.Owner}: в группе «{reference.Group}» нет заданий");
             }
             else if (from is { } f && to is { } t)
             {
                 var count = (long)t - f + 1;
-                var missing = count is > 0 and <= MaxRange ? Enumerable.Range(f, (int)count).Where(n => !have.Contains(n)).ToList() : [];
-                if (missing.Count > 0)
+                if (count <= 0)
+                    yield return new(reference.Path, $"{reference.Owner}: в группе «{reference.Group}» конец диапазона раньше начала");
+                else if (count > MaxRange)
+                    yield return new(reference.Path, $"{reference.Owner}: в группе «{reference.Group}» нет части заданий диапазона № {f}–{t}");
+                else
+                {
+                    var missing = Enumerable.Range(f, (int)count).Where(n => !have.Contains(n)).ToList();
                     yield return new(reference.Path, $"{reference.Owner}: в группе «{reference.Group}» нет заданий № {FosContent.Enumerate(missing)}");
+                }
             }
-            else if (!have.Any(n => n >= (from ?? int.MinValue) && n <= (to ?? int.MaxValue)))
-                yield return new(reference.Path, $"{reference.Owner}: в группе «{reference.Group}» нет заданий " +
-                                                 (from is { } only ? $"начиная с № {only}" : $"до № {to}"));
         }
 
         if (context.Facts.LinkedRpd is { } rpd)
@@ -194,9 +202,6 @@ public sealed class FosPassportConsistent : IValidationRule
                 if (FosContent.Number(rows[i]?["section_number"]) is { } number && !sectionNumbers.Contains(number))
                     yield return new($"/passport/sections/{i}", $"Раздела {number} нет в РПД");
 
-            var bound = ((payload?["passport"]?["indicators"] as JsonArray) ?? [])
-                .Where(r => (r?["tasks"] as JsonArray)?.Count > 0).Select(r => FosContent.Text(r?["indicator_code"])).OfType<string>()
-                .ToHashSet(StringComparer.Ordinal);
             foreach (var code in FosContent.IndicatorCodes(rpd).Where(c => !bound.Contains(c)))
                 yield return new("/passport/indicators", $"Индикатор {code} не привязан ни к одному заданию");
         }

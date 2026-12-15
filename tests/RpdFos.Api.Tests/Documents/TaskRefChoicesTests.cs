@@ -40,9 +40,10 @@ public class TaskRefChoicesTests
         var one = TaskRefChoices.Build(Bank, "Вопросы к зачёту", 3, null, out _)!;
         Assert.Equal((3, 3), ((int)one["from"]!, (int)one["to"]!));
 
-        // Диапазон может пересекать пропуск в нумерации: концы — существующие задания.
-        var range = TaskRefChoices.Build(Bank, "Вопросы к зачёту", 1, 7, out _)!;
-        Assert.Equal((1, 7), ((int)range["from"]!, (int)range["to"]!));
+        var lastOnly = TaskRefChoices.Build(Bank, "Вопросы к зачёту", null, 3, out _)!;
+        Assert.True(JsonNode.DeepEquals(one, lastOnly));
+        var range = TaskRefChoices.Build(Bank, "Вопросы к зачёту", 3, 4, out _)!;
+        Assert.Equal((3, 4), ((int)range["from"]!, (int)range["to"]!));
     }
 
     [Theory]
@@ -52,7 +53,7 @@ public class TaskRefChoicesTests
     [InlineData("Вопросы к зачёту", 2, null)]
     [InlineData("Вопросы к зачёту", 1, 5)]
     [InlineData("Вопросы к зачёту", 99, 99)]
-    [InlineData("Вопросы к зачёту", null, 3)]
+    [InlineData("Вопросы к зачёту", 1, 7)]
     [InlineData("Вопросы к зачёту", 4, 3)]
     public void A_reference_to_a_missing_group_or_task_is_not_built(string? group, int? from, int? to)
     {
@@ -69,6 +70,7 @@ public class TaskRefChoicesTests
         Assert.Null(TaskRefChoices.Problem(Bank, JsonNode.Parse("""{ "group": "Тест 1" }""")));
         Assert.Contains("Нет такой", TaskRefChoices.Problem(Bank, JsonNode.Parse("""{ "group": "Нет такой" }"""))!);
         Assert.Contains("№ 5", TaskRefChoices.Problem(Bank, JsonNode.Parse("""{ "group": "Вопросы к зачёту", "from": 3, "to": 5 }"""))!);
+        Assert.Contains("№ 2", TaskRefChoices.Problem(Bank, JsonNode.Parse("""{ "group": "Вопросы к зачёту", "from": 1, "to": 7 }"""))!);
         Assert.Contains("нет заданий", TaskRefChoices.Problem(Bank, JsonNode.Parse("""{ "group": "Пустая" }"""))!);
         Assert.NotNull(TaskRefChoices.Problem(Bank, JsonNode.Parse("""{ "from": 1 }""")));
     }
@@ -82,6 +84,7 @@ public class TaskRefChoicesTests
 
         var list = new JsonArray(JsonNode.Parse("""{ "group": "Тест 1", "from": 2, "to": 2 }"""), JsonNode.Parse("""{ "group": "Тест 1" }"""));
         Assert.True(TaskRefChoices.Contains(list, JsonNode.Parse("""{ "group": "Тест 1", "from": 2 }""")!.AsObject()));
+        Assert.True(TaskRefChoices.Contains(list, JsonNode.Parse("""{ "group": "Тест 1", "to": 2 }""")!.AsObject()));
         Assert.True(TaskRefChoices.Contains(list, JsonNode.Parse("""{ "group": "Тест 1" }""")!.AsObject()));
         Assert.False(TaskRefChoices.Contains(list, JsonNode.Parse("""{ "group": "Тест 1", "from": 1, "to": 2 }""")!.AsObject()));
     }
@@ -97,7 +100,7 @@ public class TaskRefChoicesTests
               ],
               "indicators": [
                 { "indicator_code": "ОПК-1.1", "tasks": [ { "group": "Вопросы к зачёту", "from": 3, "to": 3 } ] },
-                { "indicator_code": "ОПК-1.2", "tasks": [ { "group": "Вопросы к зачёту", "from": 7, "to": 7 } ] }
+                { "indicator_code": "ОПК-1.2", "tasks": [ { "group": "Вопросы к зачёту", "to": 7 } ] }
               ]
             }
             """);
@@ -109,6 +112,7 @@ public class TaskRefChoicesTests
         Assert.Equal(["Раздел 2"],
             TaskRefChoices.ReferencingPassportRows(passport, "Тест 1", 2));
         Assert.Empty(TaskRefChoices.ReferencingPassportRows(passport, "Вопросы к зачёту", 5));
+        Assert.Equal(["Индикатор ОПК-1.2"], TaskRefChoices.ReferencingPassportRows(passport, "Вопросы к зачёту", 7));
         Assert.Empty(TaskRefChoices.ReferencingPassportRows(passport, "Нет такой", 1));
     }
 }
