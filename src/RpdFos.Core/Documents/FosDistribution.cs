@@ -93,6 +93,29 @@ internal static class FosDistribution
         return (Count("questions"), Count("tasks"), Count("tests"));
     }
 
+    // Только для самопроверки преподавателя. В результаты валидации и расхождения с РПД не входит.
+    public static IEnumerable<string> TestRecommendations(JsonObject payload)
+    {
+        const int recommended = 10;
+        var snapshot = Rows((payload["linked_rpd"] as JsonObject)?["sections"]).ToLookup(s => Number(s["number"]));
+        var tests = Rows(payload["task_bank"]).Where(g => g["kind"]?.ToString() == "tests").Select(Group).ToHashSet();
+        foreach (var section in SectionRows(payload, false).GroupBy(row => Number(row["section_number"])))
+        {
+            if (section.Key is not > 0) continue;
+            var forms = snapshot[section.Key].SelectMany(s => s["current_control_forms"] as JsonArray ?? [])
+                .Select(f => f?.ToString()).Where(f => !string.IsNullOrWhiteSpace(f)).ToList();
+            if (forms.Count > 0 && !forms.Any(f => System.Text.RegularExpressions.Regex.IsMatch(f!,
+                    @"\bтест(ы|а|ов|ирование|ирования|ов[а-яё]+)?\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))) continue;
+
+            var count = section.SelectMany(row => Expand(payload, row["tasks"] as JsonArray ?? []).Tasks)
+                .Distinct().Count(key => tests.Contains(key.Group));
+            if (count >= recommended) continue;
+            var noun = count switch { 1 => "тест", 2 or 3 or 4 => "теста", _ => "тестов" };
+            var condition = forms.Count == 0 ? ", если предусмотрено тестирование" : "";
+            yield return $"Раздел {section.Key}. Назначено {count} {noun}. Рекомендуется не менее {recommended}{condition}.";
+        }
+    }
+
     internal sealed record Suggestion(TaskKey Task, int[] Options, int? Definite);
 
     public static List<Suggestion> Suggestions(JsonObject payload)

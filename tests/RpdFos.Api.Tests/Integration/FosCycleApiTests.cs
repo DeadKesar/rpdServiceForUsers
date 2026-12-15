@@ -37,6 +37,30 @@ public class FosCycleApiTests(DatabaseFixture fixture) : AssignmentTestBase(fixt
     private const string ChairTitle = "Председатель учебно-методической комиссии по направлению подготовки";
 
     [Fact]
+    public async Task A_single_test_recommendation_needs_no_confirmation_through_approval()
+    {
+        var c = await DocumentCircles.ApprovedAsync(App, "Б1.О.13");
+        await using var chair = await ChairOfAsync(c.Created.Document.DisciplineId);
+        var (fos, version) = await FilledFosAsync(c, c.Created);
+        var payload = JsonNode.Parse((await DetailsAsync(c.Author, fos.Document.Id)).Payload.GetRawText())!.AsObject();
+        var bank = payload["task_bank"]!;
+        bank[0]!.AsObject().Remove("semesters");
+        for (var i = 3; i <= 20; i++)
+            bank[0]!["tasks"]!.AsArray().Add(new JsonObject { ["number"] = i, ["text"] = $"Вопрос {i}" });
+        bank[1]!["control_form"] = "intermediate";
+        bank[1]!.AsObject().Remove("section_number");
+        payload["evaluation_means"]![0]!["criteria"] = "<p>Полный ответ на вопрос.</p>";
+        payload["passport"]!["sections"]![0]!["tasks"]!.AsArray().Add(new JsonObject { ["group"] = "Вопросы к экзамену" });
+        foreach (var section in new[] { "task_bank", "evaluation_means", "passport" })
+            version = (await DocumentData.PatchAsync(c.Author, fos.Document.Id, section, version, payload[section]!)).Version;
+
+        var saved = await DetailsAsync(c.Author, fos.Document.Id);
+        Assert.Single(FosDistribution.TestRecommendations(JsonNode.Parse(saved.Payload.GetRawText())!.AsObject()));
+        Assert.DoesNotContain(saved.Metadata.Sections.SelectMany(s => s.Warnings), w => w.Rule is not null);
+        await ApproveFosAsync(c, chair, fos, version);
+    }
+
+    [Fact]
     public async Task A_fos_goes_the_whole_circle_review_remark_return_acceptance_marks_and_approved()
     {
         var c = await DocumentCircles.ApprovedAsync(App, "Б1.О.13");

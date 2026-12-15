@@ -11,6 +11,7 @@
     <!-- В браузере и на сервере занятия связываются с темами по одному правилу. -->
     <Compile Include="../RpdFos.Core/Documents/PracticeHours.cs" Link="Forms/PracticeHours.cs" />
     <Compile Include="../RpdFos.Core/Documents/FosDistribution.cs" Link="Forms/FosDistribution.cs" />
+    <Compile Include="../RpdFos.Core/Documents/FosNumbering.cs" Link="Forms/FosNumbering.cs" />
     <Compile Include="../RpdFos.Core/Documents/FosIndicators.cs" Link="Forms/FosIndicators.cs" />
     <Compile Include="../RpdFos.Core/Documents/FosPassportRows.cs" Link="Forms/FosPassportRows.cs" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.13" />

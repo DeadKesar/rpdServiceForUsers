@@ -25,6 +25,19 @@
             }
         </div>
     }
+    @{ var recommendations = FosDistribution.TestRecommendations(Context.Payload).ToList(); }
+    @if (recommendations.Count > 0)
+    {
+        <details class="mt-2">
+            <summary>Рекомендации по числу тестов (@recommendations.Count) · не мешают отправке</summary>
+            <ul class="mb-0">
+                @foreach (var hint in recommendations)
+                {
+                    <li>@hint</li>
+                }
+            </ul>
+        </details>
+    }
     @if (!ReadOnly && suggestions.Count > 0)
     {
         <details class="mt-2">

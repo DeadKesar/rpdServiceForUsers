@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using RpdFos.Core.Documents;
 
 namespace RpdFos.Core.Printing;
@@ -10,14 +11,6 @@ namespace RpdFos.Core.Printing;
 /// </summary>
 internal static class FosPrint
 {
-    /// <summary>Группа банка: название, подзаголовок в печати, вид, форма контроля, раздел РПД, семестры, задания.</summary>
-    public sealed record BankGroup(
-        string Name, string Subtitle, string Kind, string Control, int? Section, IReadOnlyList<int> Semesters,
-        IReadOnlyList<JsonElement> Tasks);
-
-    /// <summary>Часть банка — приложение шаблона: заголовок и группы, печатаемые подзаголовками.</summary>
-    public sealed record BankPart(string Title, IReadOnlyList<BankGroup> Groups);
-
     public sealed record SectionRow(int Number, string Title, string Competences, int Questions, int Tasks, int Tests);
 
     public sealed record PassportRow(string Competence, string Indicator, IReadOnlyList<string> Sections, IReadOnlyList<string> Tasks);
@@ -25,16 +18,6 @@ internal static class FosPrint
     // Заглушки необязательных разделов (FR-VAL: раздел может быть пуст, печатается формулировка, а не пустое место).
     private const string NoCurrentControl = "Мероприятия текущего контроля в фонде оценочных средств не предусмотрены.";
     private const string NoMeans = "Оценочные средства, кроме заданий банка, в фонде не предусмотрены.";
-
-    private static readonly Dictionary<string, string> Dative = new()
-    {
-        ["exam"] = "экзамену", ["credit"] = "зачёту", ["graded_credit"] = "дифференцированному зачёту"
-    };
-
-    private static readonly Dictionary<string, string> Genitive = new()
-    {
-        ["exam"] = "экзамена", ["credit"] = "зачёта", ["graded_credit"] = "дифференцированного зачёта"
-    };
 
     /// <summary>Места содержимого, которые печатает этот класс, а не общий разбор по схеме.</summary>
     public static bool Handles(string pointer) =>
@@ -46,79 +29,52 @@ internal static class FosPrint
         "/current_control" => CurrentControl(c),
         "/evaluation_means" => Means(c),
         "/evaluation_scale" => Scale(c),
-        "/task_bank" => c.PartIndex is { } index && Parts(c) is var parts && index < parts.Count ? PartContent(c, parts[index]) : PrintValue.Empty,
+        "/task_bank" => c.PartIndex is { } index && c.Numbering.Parts.ElementAtOrDefault(index) is { } part
+            ? PartContent(c, part) : PrintValue.Empty,
         "/approval_sheet/developers" => Developers(c),
         _ => TicketQuestions(c, pointer)
     };
 
     // ---------- Банк заданий ----------
 
-    public static IReadOnlyList<BankGroup> Groups(PrintContext c) =>
-        Items(c.At("/task_bank")).Select(g =>
-        {
-            var name = Text(g, "group") ?? "";
-            return new BankGroup(name, Text(g, "title") is { Length: > 0 } title ? title : name, Text(g, "kind") ?? "",
-                Text(g, "control_form") ?? "", Int(g, "section_number"),
-                Items(Prop(g, "semesters")).Select(s => s.TryGetInt32(out var n) ? n : 0).Where(n => n > 0).ToList(), Items(Prop(g, "tasks")));
-        }).ToList();
-
-    /// <summary>
-    /// Части банка по порядку появления. Часть — вид заданий и вид аттестации (или текущий контроль); вид аттестации — из РПД
-    /// по семестрам группы (снимок в <c>linked_rpd</c>), у группы нескольких семестров — по последнему: итог дисциплины
-    /// подводится в нём. Группа без вида аттестации (нет семестров, нет их в РПД) — своя часть с названием группы.
-    /// </summary>
-    public static IReadOnlyList<BankPart> Parts(PrintContext c)
-    {
-        var parts = new List<(string Key, string Title, List<BankGroup> Groups)>();
-        foreach (var group in Groups(c).Where(g => g.Tasks.Count > 0))
-        {
-            var attestation = group.Control == "current" ? null : Attestation(c, group.Semesters);
-            var (key, title) = group.Control == "current" ? ($"{group.Kind}|current", Title(group, "текущего контроля"))
-                : attestation is not null ? ($"{group.Kind}|{attestation}", Title(group, null, attestation))
-                : ($"{group.Kind}|group|{group.Name}", group.Subtitle);
-            var found = parts.FindIndex(p => p.Key == key);
-            if (found < 0) parts.Add((key, title, [group]));
-            else parts[found].Groups.Add(group);
-        }
-        return parts.Select(p => new BankPart(p.Title, p.Groups)).ToList();
-    }
-
-    // «Вопросы для подготовки к экзамену»; «Комплект практических (тестовых) заданий, используемых при проведении экзамена».
-    private static string Title(BankGroup group, string? current, string? attestation = null) =>
-        group.Kind == "questions"
-            ? current is not null ? "Вопросы для текущего контроля" : $"Вопросы для подготовки к {Dative[attestation!]}"
-            : $"Комплект {(group.Kind == "tests" ? "тестовых" : "практических")} заданий, используемых при проведении " +
-              (current ?? Genitive[attestation!]);
-
-    private static string? Attestation(PrintContext c, IReadOnlyList<int> semesters)
-    {
-        var rpd = Items(c.At("/linked_rpd/semesters"));
-        foreach (var semester in semesters.OrderByDescending(s => s))
-        {
-            var types = rpd.Where(s => Int(s, "number") == semester).SelectMany(s => Strings(Prop(s, "control_types"))).ToList();
-            foreach (var type in new[] { "exam", "graded_credit", "credit" })
-                if (types.Contains(type)) return type;
-        }
-        return null;
-    }
-
-    public static string? PartTitle(PrintContext c, int index) => Parts(c) is var parts && index < parts.Count ? parts[index].Title : null;
-
-    // Подзаголовок группы и её задания с номерами; у теста номер — «раздел.номер», как в ссылках паспорта.
-    private static PrintValue PartContent(PrintContext c, BankPart part)
+    private static PrintValue PartContent(PrintContext c, FosNumbering.BankPart part)
     {
         var blocks = new List<PrintBlock>();
-        foreach (var group in part.Groups)
+        if (part.Groups[0].Kind != "tests")
         {
-            blocks.Add(PrintParagraph.Plain(group.Subtitle, bold: true));
-            foreach (var task in group.Tasks)
-                blocks.AddRange(Lead(new PrintRun(Label(group, Int(task, "number")) + ". "), Rich(c, Text(task, "text"))));
+            foreach (var group in part.Groups)
+            {
+                blocks.Add(PrintParagraph.Plain(group.Subtitle, bold: true));
+                foreach (var task in group.Tasks)
+                    AddTask(task, Int(task, "number")?.ToString());
+            }
+            return new PrintValue(blocks);
+        }
+
+        // Раздел группирует задания только внутри своей части, а нумерация общая для всех частей.
+        var tests = from bank in part.Groups
+                    from task in bank.Tasks.OrderBy(t => Int(t, "number"))
+                    let number = Int(task, "number")
+                    from entry in c.Numbering.ByTask[new(bank.Name, number ?? 0)].DefaultIfEmpty()
+                    select new { Group = bank, Task = task, entry.Section,
+                        Label = entry.Section > 0 ? $"{entry.Section}.{entry.Index}" : number?.ToString() };
+
+        foreach (var section in tests.GroupBy(t => t.Section).OrderBy(s => s.Key == 0).ThenBy(s => s.Key))
+        {
+            blocks.Add(PrintParagraph.Plain(section.Key > 0 ? $"Раздел {section.Key}" : "Без раздела", bold: true));
+            foreach (var group in section.GroupBy(t => t.Group))
+            {
+                var title = group.Key.Subtitle;
+                if (section.Key == 0 && title != group.Key.Name) title += $" ({group.Key.Name})";
+                blocks.Add(PrintParagraph.Plain(title, bold: true));
+                foreach (var test in group) AddTask(test.Task, test.Label);
+            }
         }
         return new PrintValue(blocks);
-    }
 
-    private static string Label(BankGroup group, int? number) =>
-        group.Kind == "tests" && group.Section is { } section ? $"{section}.{number}" : number?.ToString() ?? "";
+        void AddTask(JsonElement task, string? label) =>
+            blocks.AddRange(Lead(new PrintRun(label + ". "), Rich(c, Text(task, "text"))));
+    }
 
     // ---------- Билеты ----------
 
@@ -259,66 +215,96 @@ internal static class FosPrint
     /// <summary>Таблица 1 паспорта: разделы, компетенции и число вопросов, заданий и тестов — по банку, а не по вводу.</summary>
     public static IReadOnlyList<SectionRow> SectionRows(PrintContext c)
     {
-        var groups = Groups(c);
+        var payload = c.Numbering.Document;
         var rpdSections = Items(c.At("/linked_rpd/sections"));
-        return Items(c.At("/passport/sections")).Select(row =>
+        return FosIndicators.Rows((payload["passport"] as JsonObject)?["sections"]).Select(row =>
         {
-            var number = Int(row, "section_number") ?? 0;
-            var title = Text(row, "section_title") is { Length: > 0 } own ? own
+            var number = int.TryParse(row["section_number"]?.ToString(), out var n) ? n : 0;
+            var title = row["section_title"]?.ToString() is { Length: > 0 } own ? own
                 : Text(rpdSections.FirstOrDefault(s => Int(s, "number") == number), "title") ?? $"Раздел {number}";
-            var taken = new HashSet<(string, int)>();
-            foreach (var reference in Items(Prop(row, "tasks")))
-                foreach (var found in Referenced(groups, reference)) taken.Add((found.Group.Name, found.Number));
-            int Count(string kind) => taken.Count(t => groups.First(g => g.Name == t.Item1).Kind == kind);
-            return new SectionRow(number, title, string.Join(", ", Strings(Prop(row, "competence_codes"))), Count("questions"), Count("tasks"), Count("tests"));
+            var counts = FosDistribution.Counts(payload, row);
+            var codes = (row["competence_codes"] as JsonArray ?? []).Select(x => x?.ToString()?.Trim()).Where(x => !string.IsNullOrEmpty(x));
+            return new SectionRow(number, title, string.Join(", ", codes), counts.Questions, counts.Practical, counts.Tests);
         }).ToList();
     }
 
     /// <summary>Таблица 2 паспорта: компетенция, индикатор, разделы РПД и ссылки на задания по порядку строк паспорта.</summary>
     public static IReadOnlyList<PassportRow> PassportRows(PrintContext c)
     {
-        var groups = Groups(c);
+        var payload = c.Numbering.Document;
+        var calculated = FosIndicators.Calculate(payload);
         var competences = Items(c.At("/linked_rpd/competences"));
         var indicators = Items(c.At("/competence_indicators"));
-        var rpdSections = Items(c.At("/linked_rpd/sections"));
-        return Items(c.At("/passport/indicators")).Select(row =>
+        var rpdSections = Items(c.At("/linked_rpd/sections")).Where(s => Int(s, "number") > 0)
+            .ToLookup(s => Int(s, "number")!.Value, s => Text(s, "title"));
+        return FosIndicators.Rows((payload["passport"] as JsonObject)?["indicators"]).Select(row =>
         {
-            var competenceCode = Text(row, "competence_code") ?? "";
-            var indicatorCode = Text(row, "indicator_code") ?? "";
+            var indicatorCode = row["indicator_code"]?.ToString() ?? "";
+            var auto = FosIndicators.Auto(row);
+            var competenceCode = (auto ? calculated.Competences.GetValueOrDefault(indicatorCode) : null)
+                ?? row["competence_code"]?.ToString() ?? "";
             var formulation = Text(competences.FirstOrDefault(x => Text(x, "code") == competenceCode), "formulation");
             var text = Text(indicators.FirstOrDefault(x => Text(x, "code") == indicatorCode), "text")
                 ?? Text(competences.SelectMany(x => Items(Prop(x, "indicators"))).FirstOrDefault(x => Text(x, "code") == indicatorCode), "text");
-            var sections = Items(Prop(row, "rpd_section_numbers")).Select(n => n.TryGetInt32(out var number) ? number : 0).Where(n => n > 0)
-                .Select(n => Text(rpdSections.FirstOrDefault(s => Int(s, "number") == n), "title") is { Length: > 0 } title ? $"{n}. {title}" : $"Раздел {n}")
-                .ToList();
-            var tasks = Items(Prop(row, "tasks")).Select(r => Describe(groups, r)).Where(t => t.Length > 0).ToList();
-            return new PassportRow($"{competenceCode}. {formulation}".TrimEnd('.', ' '), $"{indicatorCode}. {text}".TrimEnd('.', ' '), sections, tasks);
+            var selected = auto ? calculated.Numbers(indicatorCode).ToHashSet()
+                : (row["rpd_section_numbers"] as JsonArray ?? []).Select(x => int.TryParse(x?.ToString(), out var n) ? n : 0)
+                    .Where(n => n > 0).ToHashSet();
+            List<string> sections = selected.Count > 0 && selected.SetEquals(rpdSections.Select(g => g.Key))
+                ? ["Все разделы"]
+                : selected.Order().Select(n => rpdSections[n].FirstOrDefault() is { Length: > 0 } title ? $"{n}. {title}" : $"Раздел {n}").ToList();
+
+            // Объединение tasks не хранит, в каком разделе преподаватель исключил повторно использованный тест.
+            var pairs = auto ? calculated.Choices.Where(x => x.Code == indicatorCode && x.Included).Select(x => x.Pair).ToHashSet() : null;
+            var tasks = pairs?.Select(p => p.Task).ToHashSet() ?? FosDistribution.Expand(payload, row["tasks"] as JsonArray ?? []).Tasks;
+            var links = Describe(c.Numbering, tasks, selected, pairs).ToList();
+            return new PassportRow($"{competenceCode}. {formulation}".TrimEnd('.', ' '), $"{indicatorCode}. {text}".TrimEnd('.', ' '), sections, links);
         }).ToList();
     }
 
-    // Задания группы по ссылке: без from и to — вся группа, один номер — from равен to, одна граница — другая берётся по ней.
-    private static IEnumerable<(BankGroup Group, int Number)> Referenced(IReadOnlyList<BankGroup> groups, JsonElement reference)
+    private static IEnumerable<string> Describe(FosNumbering map, HashSet<FosDistribution.TaskKey> tasks,
+        HashSet<int> sections, HashSet<FosIndicators.Pair>? pairs)
     {
-        var group = groups.FirstOrDefault(g => g.Name == Text(reference, "group"));
-        if (group is null) yield break;
-        var low = Int(reference, "from");
-        var high = Int(reference, "to");
-        foreach (var number in group.Tasks.Select(t => Int(t, "number")).OfType<int>())
-            if (FosDistribution.Contains(low, high, number))
-                yield return (group, number);
+        var byGroup = tasks.ToLookup(t => t.Group);
+        foreach (var bank in map.Groups)
+        {
+            var selected = byGroup[bank.Name];
+            if (!selected.Any()) continue;
+            if (bank.Kind != "tests")
+            {
+                yield return $"{bank.Name}: {Ranges(selected.Select(t => t.Number))}";
+                continue;
+            }
+
+            var assigned = from key in selected
+                           from entry in map.ByTask[key]
+                           where pairs?.Contains(new(entry.Section, key)) ?? (sections.Count == 0 || sections.Contains(entry.Section))
+                           select entry;
+            var labels = TestLabels(assigned);
+            if (labels.Length > 0) yield return $"{bank.Name}: {labels}";
+            // Старая ручная ссылка может указывать на тест только вне выбранных разделов.
+            if (pairs is null && sections.Count > 0)
+            {
+                var other = selected.Where(key => !map.ByTask[key].Any(p => sections.Contains(p.Section)))
+                    .SelectMany(key => map.ByTask[key]);
+                var outside = TestLabels(other);
+                if (outside.Length > 0) yield return $"{bank.Name} (в других разделах): {outside}";
+            }
+            var unassigned = selected.Where(t => !map.ByTask.Contains(t)).Select(t => t.Number).ToList();
+            if (unassigned.Count > 0) yield return $"{bank.Name} (Без раздела): {Ranges(unassigned)}";
+        }
     }
 
-    // «Вопросы к зачёту: 1–20»; у теста — «раздел.номер», как в самом банке.
-    private static string Describe(IReadOnlyList<BankGroup> groups, JsonElement reference)
-    {
-        var name = Text(reference, "group") ?? "";
-        var group = groups.FirstOrDefault(g => g.Name == name);
-        var low = Int(reference, "from") ?? Int(reference, "to");
-        var high = Int(reference, "to") ?? Int(reference, "from");
-        if (low is null) return name;
-        string Number(int? n) => group is null ? $"{n}" : Label(group, n);
-        return low == high ? $"{name}: {Number(low)}" : $"{name}: {Number(low)}–{Number(high)}";
-    }
+    private static string TestLabels(IEnumerable<(int Section, int Index)> entries) =>
+        string.Join(", ", entries.GroupBy(p => p.Section).OrderBy(s => s.Key)
+            .Select(s => Ranges(s.Select(p => p.Index), $"{s.Key}.")));
+
+    private static string Ranges(IEnumerable<int> numbers, string prefix = "") =>
+        string.Join(", ", FosDistribution.Collapse("", numbers).Select(range =>
+        {
+            var first = range["from"]!.GetValue<int>();
+            var last = range["to"]!.GetValue<int>();
+            return first == last ? $"{prefix}{first}" : $"{prefix}{first}–{prefix}{last}";
+        }));
 
     // ---------- Общее ----------
 

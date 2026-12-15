@@ -298,6 +298,10 @@ else
 
     @if (details.Actions.Print)
     {
+        @if (d.Type == "fos")
+        {
+            <FosNumberPreview Payload="context.Payload" />
+        }
         <PrintPanel DocumentId="Id" BeforePrint="SaveSectionAsync" />
     }
 

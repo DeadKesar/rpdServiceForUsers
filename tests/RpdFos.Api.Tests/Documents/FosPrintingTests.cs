@@ -174,9 +174,83 @@ public class FosPrintingTests
         Assert.Contains("Вопросы к экзамену: 1–2", second[1][3]);
         Assert.Equal(["ПК-2. Способен оценивать качество", ""], [second[2][0], second[3][0]]);
         Assert.Contains("Тесты раздела 1: 1.1–1.2", second[2][3]);
-        Assert.Equal("Практика", second[3][3]);
+        Assert.Equal("Практика: 1", second[3][3]);
+        Assert.Equal("Все разделы", second[2][2]);
+        Assert.Equal("2. Имитационные модели", second[3][2]);
         var merge = tables[1].Elements<TableRow>().Skip(2).Select(r => r.Elements<TableCell>().First().TableCellProperties!.VerticalMerge!.Val?.Value).ToList();
         Assert.Equal([MergedCellValues.Restart, MergedCellValues.Continue], merge);
+    }
+
+    internal static (WordprocessingDocument Document, DocxResult Result) PrintSharedTests()
+    {
+        var payload = JsonSerializer.SerializeToNode(Payload(false))!;
+        // Старый номер группы не определяет раздел. Порядок ссылок и заданий отличается от порядка печати.
+        payload["task_bank"] = JsonSerializer.SerializeToNode(new object[]
+        {
+            new
+            {
+                group = "А", kind = "tests", control_form = "current", section_number = 10,
+                tasks = new[]
+                {
+                    new { number = 4, text = "<p>Бета</p>" }, new { number = 2, text = "<p>Альфа</p>" },
+                    new { number = 7, text = "<p>Дельта</p>" }
+                }
+            },
+            // Экзамен между группами текущего контроля в банке, но после обеих групп в печати.
+            new { group = "В", kind = "tests", control_form = "intermediate", semesters = new[] { 1 }, tasks = new[] { new { number = 1, text = "<p>Омега</p>" } } },
+            new { group = "Б", kind = "tests", control_form = "current", tasks = new[] { new { number = 2, text = "<p>Гамма</p>" } } },
+            new
+            {
+                group = "Вопросы", kind = "questions", control_form = "current",
+                tasks = new[] { 1, 2, 4, 6, 7 }.Select(number => new { number, text = $"<p>Вопрос {number}</p>" })
+            }
+        });
+        payload["passport"] = JsonSerializer.SerializeToNode(new
+        {
+            sections = new object[]
+            {
+                new { section_number = 1, tasks = new object[]
+                {
+                    new { group = "Б" }, new { group = "А", from = 4, to = 4 }, new { group = "А", from = 2, to = 2 },
+                    new { group = "А", from = 2, to = 2 }, new { group = "Вопросы" }, new { group = "В" }
+                } },
+                new { section_number = 2, tasks = new[] { new { group = "А", from = 4, to = 4 } } }
+            },
+            indicators = new[]
+            {
+                new { competence_code = "ПК-1", indicator_code = "ПК-1.1", rpd_section_numbers = new[] { 2, 1 }, tasks = new[] { new { group = "А" }, new { group = "Б" }, new { group = "Вопросы" } } },
+                new { competence_code = "ПК-2", indicator_code = "ПК-2.1", rpd_section_numbers = new[] { 1, 3 }, tasks = new[] { new { group = "В" } } },
+                new { competence_code = "ПК-2", indicator_code = "ПК-2.2", rpd_section_numbers = new[] { 2 }, tasks = new[] { new { group = "А" } } }
+            }
+        });
+        return Print(payload);
+    }
+
+    [Fact]
+    public void Passport_and_bank_share_print_numbers_and_keep_unassigned_text()
+    {
+        var (docx, _) = PrintSharedTests();
+        using var document = docx;
+        var tables = docx.MainDocumentPart!.Document!.Body!.Elements<Table>().ToList();
+        Assert.Equal(["4", "1"], tables[0].Elements<TableRow>().Skip(2).Select(r => r.Elements<TableCell>().Last().InnerText));
+        var rows = tables[1].Elements<TableRow>().Skip(1).Select(r => r.Elements<TableCell>().ToList()).ToList();
+        Assert.Equal("Все разделы", rows[0][2].InnerText);
+        Assert.Contains("1. Основы моделирования", rows[1][2].InnerText);
+        Assert.Contains("Раздел 3", rows[1][2].InnerText);
+        Assert.Equal("В: 1.4", rows[1][3].InnerText);
+        Assert.Contains("А: 2.1", rows[2][3].InnerText);
+        Assert.Contains("А (в других разделах): 1.1", rows[2][3].InnerText);
+        Assert.DoesNotContain("1.2", rows[2][3].InnerText);
+        var references = rows[0][3].InnerText;
+        Assert.Contains("А: 1.1–1.2, 2.1", references);
+        Assert.Contains("А (Без раздела): 7", references);
+        Assert.Contains("Б: 1.3", references);
+        Assert.Contains("Вопросы: 1–2, 4, 6–7", references);
+        var paragraphs = Paragraphs(docx);
+        Assert.Equal(["1.1. Альфа", "1.2. Бета", "1.3. Гамма", "2.1. Бета", "7. Дельта"],
+            paragraphs.Where(p => p.EndsWith("Альфа") || p.EndsWith("Бета") || p.EndsWith("Гамма") || p.EndsWith("Дельта")));
+        Assert.Equal(["Без раздела", "А"], paragraphs.SkipWhile(p => p != "Без раздела").Take(2));
+        Assert.Contains("1.4. Омега", paragraphs);
     }
 
     [Fact]

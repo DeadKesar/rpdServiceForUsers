@@ -320,16 +320,38 @@ public class FosRulesTests
         Assert.Contains(Run(rule, Fos(bank: Group("Текущие", "questions", "current", 40))), i => i.Message.StartsWith("1 семестр, экзамен"));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(9)]
+    [InlineData(10)]
+    public void Test_count_is_advice_only_and_uses_distinct_assignments_in_each_section(int count)
+    {
+        var payload = JsonNode.Parse(Fos(bank: Group("А", "tests", "current", 9, ", \"section_number\": 1") + "," +
+            Group("Б", "tests", "current", 1) + "," + Group("В", "questions", "current", 20),
+            passport: """
+            {"sections":[{"section_number":1},{"section_number":2,"tasks":[{"group":"В"}]},{"section_number":3}]}
+            """))!.AsObject();
+        payload["linked_rpd"] = FosSnapshot.Take(JsonNode.Parse(RpdPayload));
+        var links = payload["passport"]!["sections"]![1]!["tasks"]!.AsArray();
+        if (count >= 9)
+        {
+            links.Add(new JsonObject { ["group"] = "А", ["from"] = 1, ["to"] = 7 });
+            links.Add(new JsonObject { ["group"] = "А", ["from"] = 5, ["to"] = 9 });
+        }
+        if (count == 10) links.Add(new JsonObject { ["group"] = "Б" });
+
+        var advice = FosDistribution.TestRecommendations(payload).ToList();
+        Assert.DoesNotContain(advice, s => s.StartsWith("Раздел 1."));
+        Assert.Contains("Раздел 3. Назначено 0 тестов. Рекомендуется не менее 10, если предусмотрено тестирование.", advice);
+        Assert.Equal(count < 10, advice.Contains($"Раздел 2. Назначено {count} тестов. Рекомендуется не менее 10."));
+        Assert.Equal(count < 10 ? 2 : 1, advice.Count);
+        Assert.Empty(Run(new FosRegulationThresholds(), payload.ToJsonString(), Facts(rpd: "{}")));
+    }
+
     [Fact]
-    public void Tests_need_ten_items_per_section_and_the_exam_needs_tickets_or_a_test_group()
+    public void The_exam_needs_tickets_or_a_test_group()
     {
         var rule = new FosRegulationThresholds();
-        var lowTests = Fos(bank: Group("Тесты 1", "tests", "current", 6, ", \"section_number\": 1"));
-        var okTests = Fos(bank: Group("Тесты 1", "tests", "current", 6, ", \"section_number\": 1") + "," +
-                                Group("Тесты 1б", "tests", "current", 5, ", \"section_number\": 1"));
-
-        Assert.Contains(Run(rule, lowTests), i => i.Message == "Раздел 1: тестовых заданий 6, по Положению не менее 10");
-        Assert.DoesNotContain(Run(rule, okTests), i => i.Message.Contains("тестовых заданий"));
 
         // Экзамен в РПД есть: билетов 3 и группы тестов промежуточной аттестации нет — предупреждение; с группой — нет.
         var tickets = string.Join(",", Enumerable.Range(1, 3).Select(n => $$"""{ "number": {{n}}, "questions": ["а", "б"] }"""));

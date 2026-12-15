@@ -12,8 +12,8 @@ namespace RpdFos.Core.Documents;
 /// </summary>
 internal static partial class FosContent
 {
-    /// <summary>Группа банка: название, вид, раздел РПД, семестры, форма контроля и номера её заданий.</summary>
-    public sealed record Group(string Name, string Kind, int? Section, IReadOnlyList<int> Semesters, string Control, IReadOnlyList<int> Numbers);
+    /// <summary>Группа банка: название, вид, семестры, форма контроля и номера её заданий.</summary>
+    public sealed record Group(string Name, string Kind, IReadOnlyList<int> Semesters, string Control, IReadOnlyList<int> Numbers);
 
     /// <summary>Ссылка паспорта на задания: место в содержимом, кому принадлежит и что названо.</summary>
     public sealed record TaskReference(string Path, string Owner, string? Indicator, string Group, int? From, int? To);
@@ -23,7 +23,7 @@ internal static partial class FosContent
 
     public static List<Group> Bank(JsonNode? payload) =>
         (payload?["task_bank"] as JsonArray ?? []).OfType<JsonObject>().Select(g => new Group(
-            Text(g["group"]) ?? "", Text(g["kind"]) ?? "", Number(g["section_number"]),
+            Text(g["group"]) ?? "", Text(g["kind"]) ?? "",
             Numbers(g["semesters"]), Text(g["control_form"]) ?? "",
             (g["tasks"] as JsonArray ?? []).OfType<JsonObject>().Select(t => Number(t["number"])).OfType<int>()
                 .Where(n => n > 0).ToList())).ToList();
@@ -339,13 +339,13 @@ public sealed class ControlFormsMatch : IValidationRule
 
 /// <summary>
 /// <c>fos_regulation_thresholds</c> (этап 7, B8; ответ автора на П12 в B1): пороги Положения о ФОС (П 01-04, 2022). Не менее 20
-/// вопросов к каждому виду промежуточной аттестации РПД в каждом семестре; не менее 10 тестовых заданий на раздел, если тесты
-/// есть; при экзамене — не менее 25 билетов или группа тестов промежуточной аттестации; у каждого оценочного средства заполнены
+/// вопросов к каждому виду промежуточной аттестации РПД в каждом семестре; при экзамене — не менее 25 билетов
+/// или группа тестов промежуточной аттестации; у каждого оценочного средства заполнены
 /// критерии оценок. Дополнение к проекту (в каталоге правил его нет): предупреждение, как и остальные правила ФОС.
 /// </summary>
 public sealed class FosRegulationThresholds : IValidationRule
 {
-    public const int MinQuestions = 20, MinTests = 10, MinTickets = 25;
+    public const int MinQuestions = 20, MinTickets = 25;
 
     public string Name => "fos_regulation_thresholds";
     public string Level => IssueLevels.Warning;
@@ -374,13 +374,6 @@ public sealed class FosRegulationThresholds : IValidationRule
             if (attestations.Any(a => a.Type == ControlTypeCodes.Exam) && tickets < MinTickets && !testsInExam)
                 yield return new("/exam_tickets",
                     $"К экзамену в ФОС билетов {tickets}, по Положению не менее {MinTickets} (или группа тестов промежуточной аттестации)");
-        }
-
-        foreach (var section in bank.Where(g => g.Kind == "tests").GroupBy(g => g.Section is { } s ? $"Раздел {s}" : $"Группа «{g.Name}»"))
-        {
-            var count = section.Sum(g => g.Numbers.Count);
-            if (count < MinTests)
-                yield return new("/task_bank", $"{section.Key}: тестовых заданий {count}, по Положению не менее {MinTests}");
         }
 
         var means = (payload?["evaluation_means"] as JsonArray ?? []).ToList();

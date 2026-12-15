@@ -18,6 +18,7 @@ public sealed class PrintContext(
     private int _lists;
 
     public JsonElement Payload { get; } = ForPrint(payload, schema);
+    internal FosNumbering Numbering => field ??= new(Payload);
 
     // Перепечатка ранее созданной РПД не требует пересохранения документа.
     private static JsonElement ForPrint(JsonElement source, JsonElement schema)
@@ -47,7 +48,7 @@ public sealed class PrintContext(
 
     /// <summary>Сколько раз печатается блок места: частей банка по виду аттестации, билетов — по числу в документе.</summary>
     public int RepeatCount(string pointer) =>
-        pointer == "/task_bank" ? FosPrint.Parts(this).Count
+        pointer == "/task_bank" ? Numbering.Parts.Count
         // Дополнительный раздел РПД (этап 7.1): печатается один раз и только с текстом — ни заголовка, ни заглушки без него.
         : pointer == "/additional_section" ? (At(pointer) is { } section && SectionTitleForText.HasText(section) ? 1 : 0)
         : At(pointer) is { ValueKind: JsonValueKind.Array } items ? items.GetArrayLength() : 0;
@@ -105,7 +106,7 @@ public sealed class PrintContext(
             "reference.curriculum_plan.academic_year" => PlanTitles.AcademicYear(Facts.Plan.Year, semesters.DefaultIfEmpty(1).Min()),
             "reference.department.name" => Facts.Department?.Name,
             "document.year" => year.ToString(),
-            "document.bank_part_title" => PartIndex is { } part ? FosPrint.PartTitle(this, part) : null,
+            "document.bank_part_title" => PartIndex is { } part ? Numbering.Parts.ElementAtOrDefault(part)?.Title : null,
             _ => null
         };
     }

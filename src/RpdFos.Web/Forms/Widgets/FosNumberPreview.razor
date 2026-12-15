@@ -1,0 +1,42 @@
+@using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
+
+@if (Payload["task_bank"] is JsonArray bank && bank.OfType<JsonObject>().Any(b => b["kind"]?.ToString() == "tests"))
+{
+    var map = new FosNumbering(Payload);
+    var groups = map.Parts.SelectMany(p => p.Groups).Where(g => g.Kind == "tests")
+        .Select(g => (g.Name, Numbers: TaskRefChoices.Numbers(bank, g.Name))).ToList();
+    var missing = groups.SelectMany(g => FosDistribution.Collapse(g.Name,
+        g.Numbers.Where(n => !map.ByTask.Contains(new(g.Name, n))))).Select(TaskRefChoices.Describe).ToList();
+    @if (missing.Count > 0)
+    {
+        <div class="alert alert-warning small py-2 mb-2" role="status">
+            В DOCX и PDF эти тесты попадут в блок «Без раздела» с номерами банка:
+            @string.Join("; ", missing)
+        </div>
+    }
+    @if (map.Numbers.Count > 0)
+    {
+        <details class="small mb-2">
+            <summary>Нумерация тестов в печатной форме</summary>
+            <table class="table table-sm">
+                <thead><tr><th>Группа</th><th>№ в банке</th><th>№ в печати</th></tr></thead>
+                <tbody>
+                    @foreach (var group in groups)
+                    {
+                        @foreach (var number in group.Numbers)
+                        {
+                            var labels = map.ByTask[new(group.Name, number)].OrderBy(x => x.Section)
+                                .Select(x => $"{x.Section}.{x.Index}");
+                            <tr><td>@group.Name</td><td>@number</td><td>@string.Join(", ", labels.DefaultIfEmpty("Без раздела"))</td></tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </details>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public JsonObject Payload { get; set; } = default!;
+}
