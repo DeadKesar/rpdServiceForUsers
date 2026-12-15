@@ -61,14 +61,13 @@ internal static class FosPassportRows
         foreach (var indicator in Rows(competence["indicators"]))
         {
             if (indicator["code"]?.ToString() is not { Length: > 0 } code || !codes.Add(code)) continue;
-            var matches = sections.Where(s => s["indicator_codes"] is JsonArray a && a.Any(i => i?.ToString() == code));
             indicators.Add(new JsonObject
             {
-                ["competence_code"] = competence["code"]?.DeepClone(), ["indicator_code"] = code,
-                ["rpd_section_numbers"] = new JsonArray(matches.Select(s => s["number"]!.DeepClone()).ToArray()),
-                ["tasks"] = new JsonArray()
+                ["mode"] = "auto",
+                ["indicator_code"] = code
             });
         }
+        FosIndicators.Apply(payload);
     }
 
     public static void Resolve(JsonObject passport, JsonObject pendingRow, int? target)

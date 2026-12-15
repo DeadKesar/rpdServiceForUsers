@@ -1,0 +1,103 @@
+@using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
+@using static RpdFos.Core.Documents.FosIndicators
+
+@foreach (var section in Result.Sections.Where(s => s.Obsolete.Length > 0 && s.Row is not null))
+{
+    <div class="field-missing-text">
+        Раздел @section.Number. Прежний выбор больше не применяется после обновления РПД · @string.Join(", ", section.Obsolete)
+        @if (!ReadOnly)
+        {
+            <button type="button" class="btn btn-sm btn-link" @onclick="() => Discard(section.Row!)">Снять прежний выбор</button>
+        }
+    </div>
+}
+@foreach (var section in Result.Sections.Where(s => !s.FromPlan && s.Row is not null && Result.Competences.Count > 0))
+{
+    <div class="border rounded p-2 mb-2 small">
+        Раздел @section.Number. В тематическом плане нет индикаторов. Выберите их для всего раздела.
+        @foreach (var code in Result.Competences.Keys)
+        {
+            <label class="ms-2"><input type="checkbox" disabled="@ReadOnly" checked="@section.Codes.Contains(code)"
+                @onchange="e => Select(section, code, e.Value is true)" /> @(code)</label>
+        }
+    </div>
+}
+@foreach (var pair in Result.Conflicts)
+{
+    <div class="field-missing-text">Раздел @pair.Section, @pair.Task.Group № @pair.Task.Number.
+        Индикаторы не совпадают. Измените раздел в таблице 1 или отметки задания в банке.</div>
+}
+@foreach (var group in Result.Choices.Where(c => c.Pending && AutomaticRow(c.Code) is not null)
+    .GroupBy(c => (c.Pair.Section, c.Pair.Task.Group)))
+{
+    var choices = group.ToArray();
+    var numbers = choices.Select(c => c.Pair.Task.Number).Distinct().ToArray();
+    <div class="border rounded p-2 mb-2" @key="group.Key">
+        <strong>Раздел @group.Key.Section · @group.Key.Group · № @string.Join(", ", numbers)</strong>
+        <p class="small mb-1">У заданий нет отметок. Предложения не входят в таблицу до подтверждения.</p>
+        @if (!ReadOnly)
+        {
+            @foreach (var code in choices.Select(c => c.Code).Distinct())
+            {
+                <label class="me-2"><input type="checkbox" checked="@choices.Where(c => c.Code == code).All(Selected)"
+                    @onchange="e => Check(choices.Where(c => c.Code == code), e.Value is true)" /> @(code)</label>
+            }
+            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="() => Confirm(choices)">Подтвердить группу</button>
+            <details class="small mt-1">
+                <summary>Уточнить по номерам</summary>
+                @foreach (var task in choices.GroupBy(c => c.Pair))
+                {
+                    <div class="mt-1">№ @task.Key.Task.Number
+                        @foreach (var choice in task)
+                        {
+                            <label class="mx-2"><input type="checkbox" checked="@Selected(choice)"
+                                @onchange="e => Check([choice], e.Value is true)" /> @choice.Code</label>
+                        }
+                        <button type="button" class="btn btn-sm btn-link" @onclick="() => Confirm(task)">Подтвердить номер</button>
+                    </div>
+                }
+            </details>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public SchemaContext Context { get; set; } = default!;
+    [Parameter, EditorRequired] public PassportWidget.IndicatorView View { get; set; } = default!;
+    private Result Result => View.Result;
+    [Parameter] public bool ReadOnly { get; set; }
+    private readonly HashSet<Choice> uncheckedChoices = [];
+    private JsonObject? AutomaticRow(string code) => Rows((Context.Payload["passport"] as JsonObject)?["indicators"])
+        .FirstOrDefault(r => Auto(r) && r["indicator_code"]?.ToString() == code);
+    private bool Selected(Choice choice) => !uncheckedChoices.Contains(choice);
+
+    private void Check(IEnumerable<Choice> choices, bool selected)
+    {
+        if (selected) uncheckedChoices.ExceptWith(choices);
+        else uncheckedChoices.UnionWith(choices);
+    }
+
+    private void Confirm(IEnumerable<Choice> choices)
+    {
+        foreach (var choice in choices)
+            Decide(AutomaticRow(choice.Code)!, choice.Pair, Selected(choice));
+        uncheckedChoices.ExceptWith(choices);
+        Context.Changed();
+    }
+
+    private void Discard(JsonObject row)
+    {
+        row.Remove("obsolete_indicators");
+        Context.Changed();
+    }
+
+    private void Select(Section section, string code, bool selected)
+    {
+        var codes = section.Codes.ToHashSet();
+        if (selected) codes.Add(code); else codes.Remove(code);
+        if (codes.Count == 0) section.Row!.Remove("selected_indicators");
+        else section.Row!["selected_indicators"] = new JsonArray(codes.Select(c => (JsonNode)c).ToArray());
+        Context.Changed();
+    }
+}

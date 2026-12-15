@@ -121,6 +121,8 @@
             "properties": {
               "section_number": { "type": "integer", "minimum": 1 },
               "section_title": { "type": "string" },
+              "selected_indicators": { "type": "array", "items": { "$ref": "#/$defs/indicator_code" } },
+              "obsolete_indicators": { "type": "array", "items": { "$ref": "#/$defs/indicator_code" } },
               "competence_codes": { "type": "array", "items": { "$ref": "#/$defs/competence_code" } },
               "tasks": { "type": "array", "items": { "$ref": "#/$defs/task_ref" } }
             }
@@ -140,6 +142,21 @@
             "properties": {
               "competence_code": { "$ref": "#/$defs/competence_code" },
               "indicator_code": { "$ref": "#/$defs/indicator_code" },
+              "mode": { "enum": ["auto", "manual"], "type": "string" },
+              "overrides": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["section", "group", "number", "include"],
+                  "properties": {
+                    "section": { "type": "integer", "minimum": 1 },
+                    "group": { "type": "string" },
+                    "number": { "type": "integer", "minimum": 1 },
+                    "include": { "type": "boolean" },
+                    "stale": { "type": "boolean" }
+                  }
+                }
+              },
               "rpd_section_numbers": { "type": "array", "items": { "type": "integer", "minimum": 1 } },
               "tasks": { "type": "array", "items": { "$ref": "#/$defs/task_ref" } }
             }

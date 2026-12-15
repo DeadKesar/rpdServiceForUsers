@@ -80,6 +80,12 @@ public static class FosBank
                 }
             }
 
+        foreach (var edit in FosIndicators.Edits(payload).Where(e => Text(e["group"]) == group && e["stale"] is null))
+        {
+            var number = Number(edit["number"]);
+            if (old.Count(n => n == number) == 1) edit["number"] = old.IndexOf(number!.Value) + 1;
+            else edit["stale"] = true;
+        }
         var fresh = new JsonArray();
         for (var i = 0; i < ordered.Count; i++)
         {
@@ -87,6 +93,7 @@ public static class FosBank
             fresh.Add(ordered[i].DeepClone());
         }
         block["tasks"] = fresh;
+        FosIndicators.Apply(payload);
 
         var notice = $"Задания группы «{group}» перенумерованы: 1–{ordered.Count}.";
         if (rewritten > 0) notice += $" Ссылок паспорта обновлено: {rewritten}.";

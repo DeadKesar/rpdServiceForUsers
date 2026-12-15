@@ -1246,6 +1246,9 @@ else
 
     private void OnChanged()
     {
+        if (current is "task_bank" or "passport" && context is not null &&
+            context.Root.TryGetProperty("$id", out var id) && id.GetString() == FosPassportRows.SchemaId)
+            FosIndicators.Apply(context.Payload);
         session.MarkChanged();
         StateHasChanged();
     }

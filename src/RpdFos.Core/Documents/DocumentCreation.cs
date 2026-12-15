@@ -236,6 +236,7 @@ public sealed class DocumentCreation(
             // До адаптации отделяем спорные назначения, пока видны старые темы и номера.
             if (preparePassport) FosPassportRows.Prepare(payload, basisPayload[FosSnapshot.LinkSection] ?? new JsonObject());
             if (isFos) notTransferred = [.. notTransferred, .. FosBasing.Adapt(payload, basisPayload[FosSnapshot.LinkSection])];
+            if (preparePassport) FosIndicators.Apply(payload);
         }
         else if (preparePassport) FosPassportRows.Prepare(payload);
 

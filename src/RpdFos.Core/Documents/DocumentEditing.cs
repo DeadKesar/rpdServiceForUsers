@@ -115,6 +115,13 @@ public sealed class DocumentEditing(
                 return new(SectionUpdateProblem.ReadOnlyChanged, [new("/passport", PlanOnlyChanged)], null);
         }
 
+        if (section is "task_bank" or "passport" && scope != DocumentEditScope.PlanOnly &&
+            schema.TryGetProperty("$id", out var id) && id.GetString() == FosPassportRows.SchemaId)
+        {
+            FosIndicators.Apply(updated);
+            withPassport = section == "task_bank" && !JsonNode.DeepEquals(payload["passport"], updated["passport"]);
+        }
+
         // Поля из плана и закрытые статусом: присланное должно совпасть с тем, что уже в документе. Поля плана
         // открыты исправляющему (методист, администратор), закрытые статусом — нет.
         bool InSection(string p) => p == $"/{section}" || p.StartsWith($"/{section}/", StringComparison.Ordinal)

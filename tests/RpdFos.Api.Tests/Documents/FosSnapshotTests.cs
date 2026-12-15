@@ -53,6 +53,8 @@ public class FosSnapshotTests
         Assert.Equal("УК-1", (string?)passport["sections"]![0]!["competence_codes"]![0]);
         Assert.Equal(3, passport["indicators"]!.AsArray().Count);
         Assert.Equal(1, (int?)passport["indicators"]![0]!["rpd_section_numbers"]![0]);
+        Assert.Equal("auto", (string?)passport["indicators"]![0]!["mode"]);
+        passport["indicators"]![0]!["mode"] = "manual";
         passport["indicators"]![0]!["rpd_section_numbers"] = new JsonArray(2);
         var manual = passport.DeepClone();
         FosPassportRows.Prepare(fos);

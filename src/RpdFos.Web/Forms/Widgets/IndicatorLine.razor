@@ -1,0 +1,147 @@
+@using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
+@using static RpdFos.Core.Documents.FosIndicators
+
+@{
+    var options = Result.Choices.Where(c => c.Code == Code).ToList();
+    var sections = Result.Numbers(Code);
+    var current = FosDistribution.Expand(Context.Payload, Row["tasks"] as JsonArray ?? []);
+    var edits = Rows(Row["overrides"]).ToList();
+}
+@if (!Result.Competences.ContainsKey(Code))
+{
+    <div class="field-missing-text">@Code — индикатора нет в снимке РПД.</div>
+    @if (Auto(Row) && !ReadOnly)
+    {
+        <button type="button" class="btn btn-sm btn-outline-danger" @onclick="Remove">Удалить прежнюю строку с уточнениями</button>
+    }
+}
+else if (!Auto(Row))
+{
+    var manual = (Row["rpd_section_numbers"] as JsonArray ?? []).Select(n => n?.ToString()).ToHashSet();
+    <div class="small mb-2">
+        <strong>@(Row["mode"] is null ? "Прежняя строка" : "Ручная строка") · @Code</strong>
+        <div>Вручную · разделы @ListText(manual) · @Tasks(current.Tasks)</div>
+        <div>По расчёту · разделы @ListText(sections) · @Tasks(options.Where(c => c.Included).Select(c => c.Pair.Task))</div>
+        @foreach (var key in current.Tasks.Where(k => !FosDistribution.SectionsFor(Context.Payload, k).Any(n => manual.Contains(n.ToString()))))
+        {
+            <div class="field-missing-text">@key.Group № @key.Number нет в выбранных разделах таблицы 1.</div>
+        }
+        @if (current.Invalid.Count > 0)
+        {
+            <div class="field-missing-text">Есть ссылки на отсутствующие задания.</div>
+        }
+        @if (!ReadOnly)
+        {
+            @if (Row["mode"] is null)
+            {
+                <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="Keep">Сохранить вручную</button>
+            }
+            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="Restore">Принять расчёт</button>
+        }
+    </div>
+}
+else
+{
+    <strong>@Result.Competences[Code] · @Code</strong>
+    <div class="small">Разделы освоения · @ListText(sections)</div>
+    <div class="small">Задания · @Tasks(current.Tasks)</div>
+    <details class="small mt-1">
+        <summary>Основания и уточнения по разделам</summary>
+        @foreach (var choice in options)
+        {
+            var pair = choice.Pair;
+            <div>
+                <label>
+                    <input type="checkbox" disabled="@ReadOnly" checked="@choice.Included"
+                        @onchange="e => Toggle(choice, e.Value is true)" />
+                    Раздел @pair.Section · @pair.Task.Group № @pair.Task.Number — @choice.Reason
+                </label>
+            </div>
+        }
+        @if (!ReadOnly && sections.Length > 0)
+        {
+            var additions = Additions(Context.Payload, Result, Code).ToList();
+            @if (additions.Count > 0)
+            {
+                <label class="mt-2">Добавить задание из банка
+                    <select class="form-select form-select-sm" @onchange="e => Pick(additions, e.Value)">
+                        <option value="">Выберите раздел и задание…</option>
+                        @for (var i = 0; i < additions.Count; i++)
+                        {
+                            var pair = additions[i];
+                            <option value="@i" selected="@(pair == selected)">Раздел @pair.Section · @pair.Task.Group № @pair.Task.Number</option>
+                        }
+                    </select>
+                </label>
+                @if (selected is not null && additions.Contains(selected))
+                {
+                    <button type="button" class="btn btn-sm btn-outline-primary" @onclick="Add">Добавить и связать с разделом @selected.Section в таблице 1</button>
+                }
+            }
+        }
+    </details>
+    @if (!ReadOnly && edits.Count > 0)
+    {
+        <details class="small mt-2">
+            <summary>Вернуть автозаполнение · сравнить</summary>
+            <div>Сейчас · @Describe(options.Where(c => c.Included))</div>
+            <div>После сброса · @Describe(options.Where(c => c.Automatic))</div>
+            <div>Будут сняты все уточнения строки (@edits.Count), включая исключения и устаревшие решения.</div>
+            <button type="button" class="btn btn-sm btn-outline-primary" @onclick="Restore">Вернуть автозаполнение</button>
+        </details>
+    }
+}
+@foreach (var edit in edits.Where(Result.Stale.Contains))
+{
+    <div class="field-missing-text">
+        Устарело · раздел @edit["section"] · @edit["group"] № @edit["number"] · @(edit["include"]?.ToJsonString() == "true" ? "добавление" : "исключение")
+        @if (!ReadOnly)
+        {
+            <button type="button" class="btn btn-sm btn-link" @onclick="() => Discard(edit)">Снять уточнение</button>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public SchemaContext Context { get; set; } = default!;
+    [Parameter, EditorRequired] public PassportWidget.IndicatorView View { get; set; } = default!;
+    private Result Result => View.Result;
+    [Parameter, EditorRequired] public JsonObject Row { get; set; } = default!;
+    [Parameter] public bool ReadOnly { get; set; }
+    private string Code => Row["indicator_code"]?.ToString() ?? "";
+    private Pair? selected;
+
+    private static string ListText<T>(IEnumerable<T> values) => values.Any() ? string.Join(", ", values) : "—";
+    private static string Tasks(IEnumerable<FosDistribution.TaskKey> tasks) =>
+        ListText(tasks.Distinct().GroupBy(k => k.Group).Select(g => $"{g.Key} № {ListText(g.Select(k => k.Number).Order())}"));
+    private static string Describe(IEnumerable<Choice> choices) =>
+        ListText(choices.GroupBy(c => c.Pair.Section).Select(g => $"раздел {g.Key} · {Tasks(g.Select(c => c.Pair.Task))}"));
+
+    private void Restore() { Reset(Row); Context.Changed(); }
+    private void Keep() { Row["mode"] = "manual"; Context.Changed(); }
+    private void Remove() { Row.Parent!.AsArray().Remove(Row); Context.Changed(); }
+    private void Discard(JsonObject edit)
+    {
+        var edits = edit.Parent!.AsArray();
+        edits.Remove(edit);
+        if (edits.Count == 0) Row.Remove("overrides");
+        Context.Changed();
+    }
+
+    private void Toggle(Choice choice, bool include)
+    {
+        Decide(Row, choice.Pair, choice.Automatic && include ? null : include);
+        Context.Changed();
+    }
+
+    private void Pick(List<Pair> choices, object? value) =>
+        selected = int.TryParse(value?.ToString(), out var index) ? choices[index] : null;
+
+    private void Add()
+    {
+        if (selected is not { } pair || !AddWithSection(Context.Payload, Row, pair)) return;
+        selected = null;
+        Context.Changed();
+    }
+}

@@ -115,6 +115,11 @@
 
     <h6 class="mt-4">Компетенции, индикаторы, разделы РПД и задания</h6>
     @{ var indicatorRows = Rows("indicators"); }
+    @{ var calculation = Distribution ? new IndicatorView(Context.Payload) : null; }
+    @if (calculation is not null)
+    {
+        <IndicatorSuggestions Context="Context" View="calculation" ReadOnly="ReadOnly" />
+    }
     @for (var i = 0; i < indicatorRows.Count; i++)
     {
         var index = i;
@@ -123,6 +128,12 @@
         var known = SnapshotIndicators.FirstOrDefault(s => s.Code == code);
         var path = $"{Path}/indicators/{index}";
         <div class="border rounded p-2 mb-2" @key="row" id="@SchemaContext.Anchor(path)">
+            @if (calculation is not null)
+            {
+                <IndicatorLine Context="Context" View="calculation" Row="row" ReadOnly="ReadOnly" />
+            }
+            @if (calculation is null || !FosIndicators.Auto(row))
+            {
             <div class="d-flex gap-2 align-items-start">
                 <div class="flex-grow-1">
                     <label class="form-label small mb-0">Индикатор (компетенция — @(Text(row["competence_code"]) ?? "—"))</label>
@@ -177,6 +188,7 @@
                 <span class="form-label small me-2">Задания:</span>
                 <TaskRefsEditor Context="Context" Owner="row" ReadOnly="ReadOnly" />
             </div>
+            }
         </div>
     }
     @if (!ReadOnly && !Distribution)
@@ -195,6 +207,11 @@
 </div>
 
 @code {
+    public sealed class IndicatorView(JsonObject payload)
+    {
+        internal FosIndicators.Result Result { get; } = FosIndicators.Calculate(payload);
+    }
+
     private bool Distribution => !Context.IsTemplate && Context.Root.TryGetProperty("$id", out var id)
         && id.GetString() == FosPassportRows.SchemaId;
     private const string SectionsList = "sections", IndicatorsList = "indicators";

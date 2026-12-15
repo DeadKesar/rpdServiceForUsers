@@ -169,7 +169,8 @@ internal static class FosDistribution
             group != newName && bank.Contains(newName)) return false;
         bank[group].Single()["group"] = newName;
         if (!string.IsNullOrWhiteSpace(group))
-            foreach (var link in Lists(payload).SelectMany(list => Rows(list.Links)).Where(r => Group(r) == group))
+            foreach (var link in Lists(payload).SelectMany(list => Rows(list.Links))
+                         .Concat(FosIndicators.Edits(payload).Where(e => e["stale"] is null)).Where(r => Group(r) == group))
                 link["group"] = newName;
         return true;
     }
@@ -190,6 +191,8 @@ internal static class FosDistribution
     // Убираем номер из каждой пересекающейся ссылки, включая «все», до удаления из банка.
     public static void RemoveLinks(JsonObject payload, string group, int? number = null)
     {
+        foreach (var edit in FosIndicators.Edits(payload).Where(e => Group(e) == group &&
+                     (number is null || Number(e["number"]) == number))) edit["stale"] = true;
         var remaining = Rows(payload["task_bank"]).Where(b => Group(b) == group)
             .SelectMany(Numbers).Where(n => n != number).ToArray();
         foreach (var (_, links) in Lists(payload))
@@ -274,6 +277,7 @@ internal static class FosDistribution
             (row["tasks"] ??= new JsonArray()).AsArray().Add(new JsonObject { ["group"] = transfer.Group });
         }
         foreach (var block in Rows(payload["task_bank"])) block.Remove("section_number");
+        FosIndicators.Apply(payload);
         return true;
     }
 }
