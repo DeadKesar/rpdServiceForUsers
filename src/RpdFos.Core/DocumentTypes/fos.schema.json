@@ -126,6 +126,11 @@
             }
           }
         },
+        "pending_sections": {
+          "type": "array",
+          "title": "Прежние назначения для сопоставления с РПД",
+          "items": { "$ref": "#/properties/passport/properties/sections/items" }
+        },
         "indicators": {
           "type": "array",
           "title": "Компетенции, индикаторы, разделы РПД и задания",

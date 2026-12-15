@@ -75,11 +75,89 @@ internal static class FosDistribution
         if (range is not null) yield return range;
     }
 
+    private static IEnumerable<JsonObject> SectionRows(JsonObject payload, bool includePending)
+    {
+        var passport = payload["passport"] as JsonObject;
+        var rows = Rows(passport?["sections"]);
+        return includePending ? rows.Concat(Rows(passport?["pending_sections"])) : rows;
+    }
+
+    public static HashSet<TaskKey> Assigned(JsonObject payload, bool includePending = false) =>
+        SectionRows(payload, includePending).SelectMany(row => Expand(payload, row["tasks"] as JsonArray ?? []).Tasks).ToHashSet();
+
+    public static (int Questions, int Practical, int Tests) Counts(JsonObject payload, JsonObject row)
+    {
+        var selected = Expand(payload, row["tasks"] as JsonArray ?? []).Tasks.ToLookup(t => t.Group);
+        var bank = Rows(payload["task_bank"]).ToLookup(b => b["kind"]?.ToString());
+        int Count(string kind) => bank[kind].Sum(block => selected[Group(block)].Count());
+        return (Count("questions"), Count("tasks"), Count("tests"));
+    }
+
+    internal sealed record Suggestion(TaskKey Task, int[] Options, int? Definite);
+
+    public static List<Suggestion> Suggestions(JsonObject payload)
+    {
+        var result = new List<Suggestion>();
+        var assigned = Assigned(payload, includePending: true);
+        var sections = Rows((payload["linked_rpd"] as JsonObject)?["sections"])
+            .Where(s => Number(s["number"]) > 0)
+            .SelectMany(s => Codes(s).Select(code => (code, number: Number(s["number"])!.Value)))
+            .ToLookup(pair => pair.code, pair => pair.number);
+        foreach (var group in Rows(payload["task_bank"]).GroupBy(Group))
+        {
+            if (string.IsNullOrWhiteSpace(group.Key) || group.Count() != 1) continue;
+            foreach (var task in Rows(group.Single()["tasks"]))
+            {
+                var key = new TaskKey(group.Key, Number(task["number"]) ?? 0);
+                if (key.Number <= 0 || assigned.Contains(key)) continue;
+                var codes = Codes(task).ToArray();
+                var options = codes.SelectMany(code => sections[code]).Distinct().Order().ToArray();
+                if (options.Length == 0) continue;
+                // Неизвестный индикатор тоже требует решения преподавателя.
+                result.Add(new(key, options, options.Length == 1 && codes.All(sections.Contains) ? options[0] : null));
+            }
+        }
+        return result;
+
+        static IEnumerable<string> Codes(JsonObject row) =>
+            (row["indicator_codes"] as JsonArray ?? []).Select(c => c?.ToString() ?? "").Where(c => c.Length > 0);
+    }
+
+    // Предпросмотр и применение используют один результат. null означает также будущие задания.
+    public static JsonArray Change(JsonObject payload, JsonObject row, string group, IEnumerable<int>? numbers, bool add)
+    {
+        var links = row["tasks"]?.DeepClone() as JsonArray ?? [];
+        var blocks = Rows(payload["task_bank"]).Where(b => Group(b) == group).ToArray();
+        if (blocks.Length != 1 || string.IsNullOrWhiteSpace(group)) return links;
+        var available = Numbers(blocks[0]).ToHashSet();
+        var selected = numbers is null ? available : available.Intersect(numbers).ToHashSet();
+        if (selected.Count == 0) return links;
+        if (!add)
+        {
+            if (numbers is null) RemoveFrom(links, group, null, []);
+            else foreach (var n in selected) RemoveFrom(links, group, n, available.Where(i => i != n));
+            return links;
+        }
+        if (numbers is null)
+        {
+            RemoveFrom(links, group, null, []);
+            links.Add(new JsonObject { ["group"] = group });
+        }
+        else
+        {
+            selected.ExceptWith(Expand(payload, links).Tasks.Where(t => t.Group == group).Select(t => t.Number));
+            foreach (var range in Collapse(group, selected)) links.Add(range);
+        }
+        return links;
+    }
+
     private static IEnumerable<(string Label, JsonArray Links)> Lists(JsonObject payload)
     {
         if (payload["passport"] is not JsonObject passport) yield break;
         foreach (var row in Rows(passport["sections"]))
             if (row["tasks"] is JsonArray links) yield return ($"раздел {row["section_number"]}", links);
+        foreach (var row in Rows(passport["pending_sections"]))
+            if (row["tasks"] is JsonArray links) yield return ($"прежний раздел {row["section_number"]}", links);
         foreach (var row in Rows(passport["indicators"]))
             if (row["tasks"] is JsonArray links) yield return ($"индикатор {row["indicator_code"]}", links);
     }
@@ -115,31 +193,36 @@ internal static class FosDistribution
         var remaining = Rows(payload["task_bank"]).Where(b => Group(b) == group)
             .SelectMany(Numbers).Where(n => n != number).ToArray();
         foreach (var (_, links) in Lists(payload))
-            for (var i = links.Count - 1; i >= 0; i--)
+            RemoveFrom(links, group, number, remaining);
+    }
+
+    private static void RemoveFrom(JsonArray links, string group, int? number, IEnumerable<int> remaining)
+    {
+        for (var i = links.Count - 1; i >= 0; i--)
+        {
+            if (links[i] is not JsonObject link || !Matches(link, group, number)) continue;
+            links.RemoveAt(i);
+            if (number is null) continue;
+            var from = Number(link["from"]);
+            var to = Number(link["to"]);
+            if (from is null && to is null)
             {
-                if (links[i] is not JsonObject link || !Matches(link, group, number)) continue;
-                links.RemoveAt(i);
-                if (number is null) continue;
-                var from = Number(link["from"]);
-                var to = Number(link["to"]);
-                if (from is null && to is null)
-                {
-                    foreach (var range in Collapse(group, remaining).Reverse()) links.Insert(i, range);
-                    continue;
-                }
-                // Сохраняем и ошибочные ссылки на другие номера, чтобы их можно было исправить.
-                if (to > number)
-                {
-                    var after = link.DeepClone();
-                    after["from"] = number.Value + 1;
-                    links.Insert(i, after);
-                }
-                if (from < number)
-                {
-                    link["to"] = number.Value - 1;
-                    links.Insert(i, link);
-                }
+                foreach (var range in Collapse(group, remaining).Reverse()) links.Insert(i, range);
+                continue;
             }
+            // Сохраняем и ошибочные ссылки на другие номера, чтобы их можно было исправить.
+            if (to > number)
+            {
+                var after = link.DeepClone();
+                after["from"] = number.Value + 1;
+                links.Insert(i, after);
+            }
+            if (from < number)
+            {
+                link["to"] = number.Value - 1;
+                links.Insert(i, link);
+            }
+        }
     }
 
     internal sealed record Transfer(string Group, int? OldSection, bool AssignAll, int[] Unassigned, string Reason);
@@ -147,7 +230,7 @@ internal static class FosDistribution
     public static IReadOnlyList<Transfer> Preview(JsonObject payload)
     {
         var snapshot = Rows((payload["linked_rpd"] as JsonObject)?["sections"]).ToLookup(s => Number(s["number"]));
-        var rows = Rows((payload["passport"] as JsonObject)?["sections"]).ToList();
+        var rows = SectionRows(payload, includePending: true).ToList();
         var links = rows.SelectMany(row => Rows(row["tasks"])).ToLookup(Group);
         var assigned = rows.Where(r => r["tasks"] is JsonArray)
             .SelectMany(r => Expand(payload, r["tasks"]!.AsArray()).Tasks).ToHashSet();

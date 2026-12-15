@@ -1,0 +1,129 @@
+@using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
+
+@{
+    var payload = Context.Payload;
+    var groups = (payload["task_bank"] as JsonArray ?? []).OfType<JsonObject>()
+        .GroupBy(b => b["group"]?.ToString() ?? "").Where(g => !string.IsNullOrWhiteSpace(g.Key) && g.Count() == 1)
+        .Select(g => g.Single()).ToList();
+    var current = Block ?? groups.FirstOrDefault(b => b == chosen);
+    var group = current?["group"]?.ToString() ?? "";
+    var rows = FosAssignments.Rows(payload).Where(r => FosAssignments.Number(r) > 0).OrderByDescending(r => r == Section).ToList();
+}
+@if (rows.Count > 0 && groups.Count > 0)
+{
+    <div class="my-2 small">
+        <button type="button" class="btn btn-sm btn-outline-primary" @onclick="Toggle">
+            @(open ? "Отменить выбор" : "Распределить задания")
+        </button>
+        @if (open)
+        {
+            @if (Block is null)
+            {
+                <select class="form-select form-select-sm my-2" aria-label="Группа заданий"
+                        @onchange='e => Choose(groups.FirstOrDefault(b => b["group"]?.ToString() == e.Value?.ToString()))'>
+                    <option value="">Выберите группу…</option>
+                    @foreach (var b in groups)
+                    {
+                        <option selected="@(b == current)" value="@(b["group"])">@(b["group"])</option>
+                    }
+                </select>
+            }
+            @if (current is not null)
+            {
+                var assigned = UnassignedOnly ? FosDistribution.Assigned(payload) : null;
+                var numbers = TaskRefChoices.Numbers(payload["task_bank"], group)
+                    .Where(n => assigned is null || !assigned.Contains(new(group, n))).ToList();
+                var selected = selection is null ? numbers : numbers.Intersect(selection).ToList();
+                var dynamicAll = selection is null && !UnassignedOnly;
+                var preview = new Dictionary<JsonObject, JsonArray>();
+                @if (UnassignedOnly)
+                {
+                    <div>Будут выбраны только показанные номера без раздела. Новые задания в выбор не попадут.</div>
+                }
+                <TaskNumberPicker @key="(current, UnassignedOnly)" Numbers="numbers" Selected="selection" SelectedChanged="SelectNumbers" />
+                @if (selected.Count > 0)
+                {
+                    var hints = FosDistribution.Suggestions(payload).Where(s => s.Task.Group == group && selected.Contains(s.Task.Number))
+                        .SelectMany(s => s.Options.Select(option => (option, s.Task.Number))).ToLookup(x => x.option, x => x.Number);
+                    @foreach (var row in rows)
+                    {
+                        var n = FosAssignments.Number(row);
+                        var refs = row["tasks"] as JsonArray ?? [];
+                        var tasks = FosDistribution.Expand(payload, refs).Tasks;
+                        var count = selected.Count(i => tasks.Contains(new(group, i)));
+                        var all = refs.OfType<JsonObject>().Any(r => r["group"]?.ToString() == group && r["from"] is null && r["to"] is null);
+                        var state = count == 0 ? "нет" : count == selected.Count ? "все выбранные" : $"частично ({count} из {selected.Count})";
+                        <div class="border-bottom py-1" @key="row">
+                            <div class="d-flex flex-wrap gap-2 align-items-center">
+                                <span class="me-auto @(row == Section ? "fw-bold" : "")">@FosAssignments.Label(row) · @state</span>
+                                <select aria-label="@($"Действие для раздела {n}")" class="form-select form-select-sm w-auto"
+                                        value="@actions.GetValueOrDefault(row)" @onchange="e => actions[row] = e.Value?.ToString() ?? string.Empty">
+                                    <option value="">Без изменений</option>
+                                    <option value="add" disabled="@(count == selected.Count && (!dynamicAll || all))">Добавить раздел</option>
+                                    <option value="remove" disabled="@(count == 0)">Снять раздел</option>
+                                </select>
+                            </div>
+                            @if (hints.Contains(n))
+                            {
+                                <div class="text-primary">По индикаторам подходит для № @string.Join(", ", hints[n])</div>
+                            }
+                            @if (actions.GetValueOrDefault(row) is "add" or "remove")
+                            {
+                                var add = actions[row] == "add";
+                                var result = FosDistribution.Change(payload, row, group, dynamicAll ? null : selected, add);
+                                preview[row] = result;
+                                var descriptions = result.OfType<JsonObject>().Where(r => r["group"]?.ToString() == group).Select(TaskRefChoices.Describe);
+                                <div class="fw-bold">После применения — @string.Join("; ", descriptions.DefaultIfEmpty($"«{group}» без заданий в разделе"))</div>
+                                @if (!add && all && !dynamicAll)
+                                {
+                                    <div class="text-danger">Выбор «все» станет фиксированным. Новые задания в него не попадут.</div>
+                                }
+                            }
+                        </div>
+                    }
+                    <button type="button" class="btn btn-sm btn-primary mt-2" disabled="@(preview.Count == 0)"
+                            @onclick="() => Apply(preview)">Применить (@preview.Count)</button>
+                }
+            }
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public SchemaContext Context { get; set; } = default!;
+    [Parameter] public JsonObject? Block { get; set; }
+    [Parameter] public JsonObject? Section { get; set; }
+    [Parameter] public bool UnassignedOnly { get; set; }
+
+    private bool open;
+    private JsonObject? chosen;
+    private int[]? selection = [];
+    private readonly Dictionary<JsonObject, string> actions = [];
+
+    private void Toggle()
+    {
+        open = !open;
+        Choose(null);
+    }
+
+    private void Choose(JsonObject? group)
+    {
+        chosen = group;
+        SelectNumbers([]);
+    }
+
+    private void SelectNumbers(int[]? numbers)
+    {
+        selection = numbers;
+        actions.Clear();
+        if (Section is not null) actions[Section] = "add";
+    }
+
+    private void Apply(Dictionary<JsonObject, JsonArray> preview)
+    {
+        foreach (var (row, links) in preview) row["tasks"] = links;
+        Toggle();
+        Context.Changed();
+    }
+}

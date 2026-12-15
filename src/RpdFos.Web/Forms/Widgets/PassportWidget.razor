@@ -1,11 +1,9 @@
 @using System.Text.Json
 @using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
 @inherits FieldBase
 
-@* Паспорт ФОС (этап 7, B6; FR-DOC-22): две таблицы. Первая — «раздел — компетенции — задания», вторая — «компетенция —
-   индикатор — разделы РПД — задания». Разделы, компетенции и индикаторы выбираются из снимка РПД (linked_rpd), задания — из
-   банка: группа и номера, которых в банке нет, не выбираются. Строка, чей раздел или индикатор исчез из снимка, остаётся —
-   «Обновить из РПД» ничего не удаляет — и подсвечивается. «Добавить из РПД» дописывает недостающие строки, ничего не меняя. *@
+@* В v2 разделы ведутся по снимку РПД. Для старых схем оставляем ручное редактирование строк. *@
 <div class="mb-3">
     <label class="form-label">@Title</label>
     <p class="text-muted small mb-2">
@@ -14,6 +12,15 @@
     </p>
 
     <h6 class="mt-3">Разделы дисциплины, компетенции и задания</h6>
+    @if (Distribution)
+    {
+        @if (!ReadOnly)
+        {
+            <PreparePassport Context="Context" />
+        }
+        <PendingPassportSections Context="Context" ReadOnly="ReadOnly" />
+        <FosCoverage Context="Context" ReadOnly="ReadOnly" />
+    }
     @{ var sectionRows = Rows("sections"); }
     @for (var i = 0; i < sectionRows.Count; i++)
     {
@@ -23,70 +30,80 @@
         var known = SnapshotSections.FirstOrDefault(s => s.Number == number);
         var path = $"{Path}/sections/{index}";
         <div class="border rounded p-2 mb-2" @key="row" id="@SchemaContext.Anchor(path)">
-            <div class="row g-2">
-                <div class="col-md-5">
-                    <label class="form-label small mb-0">Раздел РПД</label>
-                    <select class="form-select form-select-sm" disabled="@ReadOnly" aria-label="Раздел РПД"
-                            @onchange="e => ChangeSection(row, ParseNumber(e.Value))">
-                        @if (number == 0)
-                        {
-                            <option value="" selected>выберите раздел…</option>
-                        }
+            @if (Distribution && known is not null)
+            {
+                var counts = FosDistribution.Counts(Context.Payload, row);
+                <strong>@number. @known.Title</strong>
+                <div class="small">Компетенции: @string.Join(", ", known.CompetenceCodes)</div>
+                <div class="small mb-2">Вопросы: @counts.Questions · Практические задания: @counts.Practical · Тесты: @counts.Tests</div>
+            }
+            else
+            {
+                <div class="row g-2">
+                    <div class="col-md-5">
+                        <label class="form-label small mb-0">Раздел РПД</label>
+                        <select class="form-select form-select-sm" disabled="@ReadOnly" aria-label="Раздел РПД"
+                                @onchange="e => ChangeSection(row, ParseNumber(e.Value))">
+                            @if (number == 0)
+                            {
+                                <option value="" selected>выберите раздел…</option>
+                            }
+                            @if (number != 0 && known is null)
+                            {
+                                <option value="@number" selected>Раздел @number — нет в снимке РПД</option>
+                            }
+                            @foreach (var section in SnapshotSections.Where(s => s.Number == number || !UsedSections(row).Contains(s.Number)))
+                            {
+                                <option value="@section.Number" selected="@(section.Number == number)">@section.Number. @Short(section.Title)</option>
+                            }
+                        </select>
                         @if (number != 0 && known is null)
                         {
-                            <option value="@number" selected>Раздел @number — нет в снимке РПД</option>
+                            <div class="field-missing-text">Раздела нет в снимке РПД: он исчез из тематического плана.</div>
                         }
-                        @foreach (var section in SnapshotSections.Where(s => s.Number == number || !UsedSections(row).Contains(s.Number)))
+                        @if (number != 0 && sectionRows.OfType<JsonObject>().Count(r => Number(r["section_number"]) == number) > 1)
                         {
-                            <option value="@section.Number" selected="@(section.Number == number)">@section.Number. @Short(section.Title)</option>
+                            <div class="field-missing-text">Раздел уже есть в таблице.</div>
                         }
-                    </select>
-                    @if (number != 0 && known is null)
-                    {
-                        <div class="field-missing-text">Раздела нет в снимке РПД: он исчез из тематического плана.</div>
-                    }
-                    @if (number != 0 && sectionRows.OfType<JsonObject>().Count(r => Number(r["section_number"]) == number) > 1)
-                    {
-                        <div class="field-missing-text">Раздел уже есть в таблице.</div>
-                    }
-                </div>
-                <div class="col-md-6">
-                    <label class="form-label small mb-0">Название в паспорте</label>
-                    <ScalarInput Context="Context" Schema="@(Prop("sections", "section_title"))" Parent="row" Key="section_title"
-                                 Path="@($"{path}/section_title")" Compact="true" />
-                </div>
-                <div class="col-md-1 text-end">
-                    @if (!ReadOnly)
-                    {
-                        <button class="btn btn-sm btn-outline-secondary mt-3" type="button" title="Удалить строку" @onclick="() => Remove(SectionsList, row)">✕</button>
-                    }
-                </div>
-            </div>
-            <div class="mt-1">
-                <span class="form-label small me-2">Компетенции:</span>
-                @if (Choices(SnapshotCompetences.Select(c => c.Code), Codes(row, "competence_codes")).Count == 0)
-                {
-                    <span class="small text-muted">в снимке РПД компетенций нет</span>
-                }
-                @foreach (var code in Choices(SnapshotCompetences.Select(c => c.Code), Codes(row, "competence_codes")))
-                {
-                    var inSnapshot = SnapshotCompetences.Any(c => c.Code == code);
-                    <div class="form-check form-check-inline">
-                        <input type="checkbox" class="form-check-input" id="@($"passport-s-{index}-{code}")" disabled="@ReadOnly"
-                               checked="@(Codes(row, "competence_codes").Contains(code))"
-                               @onchange="e => ToggleCode(row, code, e.Value is true)" />
-                        <label class="form-check-label small @(inSnapshot ? "" : "text-danger")" for="@($"passport-s-{index}-{code}")"
-                               title="@(inSnapshot ? "" : "Компетенции нет в снимке РПД")"><b>@(code)</b></label>
                     </div>
-                }
-            </div>
+                    <div class="col-md-6">
+                        <label class="form-label small mb-0">Название в паспорте</label>
+                        <ScalarInput Context="Context" Schema="@(Prop("sections", "section_title"))" Parent="row" Key="section_title"
+                                     Path="@($"{path}/section_title")" Compact="true" />
+                    </div>
+                    <div class="col-md-1 text-end">
+                        @if (!ReadOnly)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary mt-3" type="button" title="Удалить строку" @onclick="() => Remove(SectionsList, row)">✕</button>
+                        }
+                    </div>
+                </div>
+                <div class="mt-1">
+                    <span class="form-label small me-2">Компетенции:</span>
+                    @if (Choices(SnapshotCompetences.Select(c => c.Code), Codes(row, "competence_codes")).Count == 0)
+                    {
+                        <span class="small text-muted">в снимке РПД компетенций нет</span>
+                    }
+                    @foreach (var code in Choices(SnapshotCompetences.Select(c => c.Code), Codes(row, "competence_codes")))
+                    {
+                        var inSnapshot = SnapshotCompetences.Any(c => c.Code == code);
+                        <div class="form-check form-check-inline">
+                            <input type="checkbox" class="form-check-input" id="@($"passport-s-{index}-{code}")" disabled="@ReadOnly"
+                                   checked="@(Codes(row, "competence_codes").Contains(code))"
+                                   @onchange="e => ToggleCode(row, code, e.Value is true)" />
+                            <label class="form-check-label small @(inSnapshot ? "" : "text-danger")" for="@($"passport-s-{index}-{code}")"
+                                   title="@(inSnapshot ? "" : "Компетенции нет в снимке РПД")"><b>@(code)</b></label>
+                        </div>
+                    }
+                </div>
+            }
             <div class="mt-1">
                 <span class="form-label small me-2">Задания:</span>
-                <TaskRefsEditor Context="Context" Owner="row" ReadOnly="ReadOnly" />
+                <TaskRefsEditor Context="Context" Owner="row" ReadOnly="ReadOnly" Distribution="Distribution" />
             </div>
         </div>
     }
-    @if (!ReadOnly)
+    @if (!ReadOnly && !Distribution)
     {
         <button class="btn btn-sm btn-outline-primary me-1" type="button" disabled="@(SnapshotSections.All(s => UsedSectionNumbers.Contains(s.Number)))"
                 @onclick="AddMissingSections">Добавить разделы из РПД</button>
@@ -162,7 +179,7 @@
             </div>
         </div>
     }
-    @if (!ReadOnly)
+    @if (!ReadOnly && !Distribution)
     {
         <button class="btn btn-sm btn-outline-primary me-1" type="button" disabled="@(SnapshotIndicators.All(s => UsedIndicatorCodes.Contains(s.Code)))"
                 @onclick="AddMissingIndicators">Добавить индикаторы из РПД</button>
@@ -178,6 +195,8 @@
 </div>
 
 @code {
+    private bool Distribution => !Context.IsTemplate && Context.Root.TryGetProperty("$id", out var id)
+        && id.GetString() == FosPassportRows.SchemaId;
     private const string SectionsList = "sections", IndicatorsList = "indicators";
 
     private record SnapshotSection(int Number, string Title, List<string> CompetenceCodes, List<string> IndicatorCodes);

@@ -15,13 +15,29 @@
         Номер задания не меняется сам — после удаления в нумерации остаётся пропуск, «Перенумеровать» убирает его и
         переписывает ссылки паспорта.
     </p>
-    @{ var groups = Value as JsonArray; }
+    @{
+        var groups = Value as JsonArray;
+        var distribute = !LegacySection && !Context.IsTemplate;
+        var sections = distribute ? FosAssignments.ByTask(Context.Payload) : null;
+    }
+    @if (distribute)
+    {
+        @if (!ReadOnly)
+        {
+            <PreparePassport Context="Context" />
+        }
+        <FosCoverage Context="Context" ReadOnly="ReadOnly" />
+        <label class="mb-2"><input type="checkbox" @bind="unassignedOnly" /> Без раздела</label>
+    }
     @for (var g = 0; g < (groups?.Count ?? 0); g++)
     {
         var index = g;
         var block = groups![index] as JsonObject;
         if (block is null) continue;
         var tasks = Tasks(block);
+        var group = Text(block["group"]) ?? "";
+        var filter = distribute && unassignedOnly;
+        if (filter && tasks.All(t => sections!.Contains(new(group, Number(t["number"]))))) continue;
         var path = $"{Path}/{index}";
         <div class="card mb-3" @key="block" id="@SchemaContext.Anchor(path)">
             <div class="card-header d-flex flex-wrap gap-2 align-items-center">
@@ -88,15 +104,25 @@
                     }
                 </div>
 
+                @if (distribute && !ReadOnly && tasks.Count > 0 && !IsDuplicate(block) && !string.IsNullOrWhiteSpace(group))
+                {
+                    <FosAssignment @key="filter" Context="Context" Block="block" UnassignedOnly="filter" />
+                }
                 @for (var t = 0; t < tasks.Count; t++)
                 {
                     var task = tasks[t];
+                    var key = new FosDistribution.TaskKey(group, Number(task["number"]));
+                    if (filter && sections!.Contains(key)) continue;
                     var taskIndex = t;
                     var taskPath = $"{path}/tasks/{taskIndex}";
                     var open = opened.Contains(task);
                     <div class="border rounded p-2 mb-2" @key="task" id="@SchemaContext.Anchor(taskPath)">
                         <div class="d-flex gap-2 align-items-start">
                             <strong class="text-nowrap">№ @(Number(task["number"]))</strong>
+                            @if (sections is not null)
+                            {
+                                <span class="small text-muted">@(sections.Contains(key) ? $"Разделы: {string.Join(", ", sections[key])}" : "Без раздела")</span>
+                            }
                             @if (open)
                             {
                                 <span class="me-auto"></span>
@@ -175,6 +201,7 @@
     // Открытые задания запоминаем по узлу содержимого, поскольку номер может смениться.
     private readonly HashSet<JsonObject> opened = [];
     private JsonObject? renameFailed;
+    private bool unassignedOnly;
     private bool LegacySection => Items.ValueKind == JsonValueKind.Object && Items.TryGetProperty("then", out var then)
         && then.TryGetProperty("required", out var required) && required.EnumerateArray().Any(x => x.GetString() == "section_number");
 
@@ -250,6 +277,7 @@
 
     private void AddGroup()
     {
+        unassignedOnly = false;
         var groups = EnsureArray();
         var taken = groups.OfType<JsonObject>().Select(b => Text(b["group"])).ToHashSet();
         var n = groups.Count + 1;

@@ -6,6 +6,87 @@ namespace RpdFos.Api.Tests.Documents;
 
 public class FosDistributionTests
 {
+    [Fact]
+    public void Preview_then_save_preserves_independent_overlapping_sections()
+    {
+        var doc = TestsBank(5);
+        var first = doc["passport"]!["sections"]![0]!.AsObject();
+        var second = doc["passport"]!["sections"]![1]!.AsObject();
+        var preview = FosDistribution.Change(doc, first, "A", [1, 2, 3, 4, 5], true);
+        Assert.Empty(FosDistribution.Assigned(doc));
+        first["tasks"] = preview;
+        second["tasks"] = FosDistribution.Change(doc, second, "A", [2, 3, 4, 5], true);
+        Assert.Equal((0, 0, 5), FosDistribution.Counts(doc, first));
+        Assert.Equal((0, 0, 4), FosDistribution.Counts(doc, second));
+        Assert.Equal(5, FosDistribution.Assigned(doc).Count);
+        second["tasks"] = FosDistribution.Change(doc, second, "A", [3], false);
+        var saved = JsonNode.Parse(doc.ToJsonString())!.AsObject();
+        Assert.Equal([1], FosDistribution.SectionsFor(saved, new("A", 3)));
+        Assert.Equal([1, 2], FosDistribution.SectionsFor(saved, new("A", 4)).Order());
+        Assert.Equal((0, 0, 3), FosDistribution.Counts(saved, saved["passport"]!["sections"]![1]!.AsObject()));
+    }
+
+    [Fact]
+    public void Coverage_counts_unique_tasks_even_when_section_sum_equals_bank_size()
+    {
+        var doc = TestsBank(41);
+        var rows = doc["passport"]!["sections"]!.AsArray().OfType<JsonObject>().ToArray();
+        rows[0]["tasks"] = FosDistribution.Change(doc, rows[0], "A", Enumerable.Range(1, 27), true);
+        rows[1]["tasks"] = FosDistribution.Change(doc, rows[1], "A", Enumerable.Range(1, 14), true);
+        Assert.Equal(41, rows.Sum(r => FosDistribution.Counts(doc, r).Tests));
+        var assigned = FosDistribution.Assigned(doc);
+        Assert.Equal(27, assigned.Count);
+        Assert.Equal(Enumerable.Range(28, 14), Enumerable.Range(1, 41).Where(n => !assigned.Contains(new("A", n))));
+    }
+
+    [Fact]
+    public void Removing_specific_pairs_freezes_all_but_preserves_other_groups()
+    {
+        var doc = Document();
+        var row = doc["passport"]!["sections"]![0]!.AsObject();
+        row["tasks"] = FosDistribution.Change(doc, row, "A", null, true);
+        row["tasks"] = FosDistribution.Change(doc, row, "B", null, true);
+        row["tasks"] = FosDistribution.Change(doc, row, "A", [2, 3], false);
+        doc["task_bank"]![0]!["tasks"]!.AsArray().Add(new JsonObject { ["number"] = 6 });
+        Assert.True(FosDistribution.Assigned(doc).SetEquals([new("A", 1), new("A", 5), new("B", 1)]));
+        Assert.Empty(FosDistribution.Expand(doc, Links(doc)).Invalid);
+    }
+
+    [Fact]
+    public void Only_unassigned_tasks_with_unanimous_indicators_have_definite_suggestions()
+    {
+        var doc = TestsBank(6);
+        var sections = doc["linked_rpd"]!["sections"]!;
+        sections[0]!["indicator_codes"] = new JsonArray("X", "Y", "Z");
+        sections[1]!["indicator_codes"] = new JsonArray("Z", "W");
+        var tasks = doc["task_bank"]![0]!["tasks"]!;
+        tasks[0]!["indicator_codes"] = new JsonArray("X", "Y");
+        tasks[1]!["indicator_codes"] = new JsonArray("Z");
+        tasks[2]!["indicator_codes"] = new JsonArray("X", "W");
+        tasks[3]!["indicator_codes"] = new JsonArray("X", "?");
+        tasks[4]!["indicator_codes"] = new JsonArray("X");
+        Links(doc).Add(new JsonObject { ["group"] = "A", ["from"] = 5 });
+        var suggestions = FosDistribution.Suggestions(doc);
+        Assert.Equal(4, suggestions.Count);
+        Assert.Equal(1, Assert.Single(suggestions, s => s.Definite.HasValue).Definite);
+        Assert.Equal([1, 2], suggestions[1].Options);
+        Assert.Equal([1, 2], suggestions[2].Options);
+        Assert.Single(FosDistribution.Assigned(doc));
+    }
+
+    private static JsonObject TestsBank(int count)
+    {
+        var doc = Document();
+        doc["task_bank"] = new JsonArray(new JsonObject
+        {
+            ["group"] = "A", ["kind"] = "tests",
+            ["tasks"] = new JsonArray(Enumerable.Range(1, count).Select(n => new JsonObject { ["number"] = n }).ToArray())
+        });
+        Links(doc).Clear();
+        doc["passport"]!["sections"]!.AsArray().Add(new JsonObject { ["section_number"] = 2 });
+        return doc;
+    }
+
     private static JsonObject Document() => JsonNode.Parse("""
         {
           "linked_rpd":{"sections":[{"number":1},{"number":2,"title":"Тема","competence_codes":["К-1"]}]},

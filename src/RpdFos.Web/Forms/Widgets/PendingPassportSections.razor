@@ -1,0 +1,51 @@
+@using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
+
+@if (Context.Payload["passport"] is JsonObject passport &&
+    passport["pending_sections"] is JsonArray { Count: > 0 } pending)
+{
+    <div class="alert alert-warning">
+        <h6>Прежние назначения после обновления РПД</h6>
+        <p class="small">Тема, номер или состав разделов изменились. Эти назначения пока не входят в таблицу 1.
+            Выберите раздел для переноса или снимите прежние назначения. Задания останутся в банке.</p>
+        @foreach (var row in pending.OfType<JsonObject>())
+        {
+            var choice = choices.GetValueOrDefault(row);
+            <div class="mb-2" @key="row">
+                <strong>@(row["section_number"]). @row["section_title"]</strong>
+                <TaskRefsEditor Context="Context" Owner="row" ReadOnly="true" />
+                @if (!ReadOnly)
+                {
+                    <div class="d-flex gap-2 mt-1">
+                        <select class="form-select form-select-sm" aria-label="Перенести прежние назначения"
+                                value="@choice" @onchange="e => choices[row] = e.Value?.ToString()">
+                            <option value="">Выберите действие…</option>
+                            @foreach (var section in (passport["sections"] as JsonArray ?? []).OfType<JsonObject>())
+                            {
+                                <option value="@(section["section_number"])">Добавить в раздел @(section["section_number"]). @section["section_title"]</option>
+                            }
+                            <option value="remove">Снять прежние назначения</option>
+                        </select>
+                        <button type="button" class="btn btn-sm btn-outline-dark" disabled="@string.IsNullOrEmpty(choice)"
+                                @onclick="() => Resolve(passport, row, choice)">Применить</button>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public SchemaContext Context { get; set; } = default!;
+    [Parameter] public bool ReadOnly { get; set; }
+    private readonly Dictionary<JsonObject, string?> choices = [];
+
+    private void Resolve(JsonObject passport, JsonObject row, string? choice)
+    {
+        if (choice == "remove") FosPassportRows.Resolve(passport, row, null);
+        else if (int.TryParse(choice, out var number)) FosPassportRows.Resolve(passport, row, number);
+        else return;
+        choices.Remove(row);
+        Context.Changed();
+    }
+}

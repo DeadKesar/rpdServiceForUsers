@@ -141,12 +141,29 @@ public class FosCycleApiTests(DatabaseFixture fixture) : AssignmentTestBase(fixt
                 (logged.GetProperty("successor").GetString(), logged.GetProperty("rpd").GetString()));
         });
 
-        // ФОС на основе прежнего — для новой РПД: банк, билеты, средства, контроль, шкала и паспорт те же, наследуемое — из новой.
+        // ФОС на основе прежнего сохраняет авторские данные и дополняет неполную таблицу 1 из новой РПД.
         var next = await CreatedFosAsync(c.Author, newRpd, basedOn: oldFos.Document.Id, templateId: oldFos.Document.TemplateId);
         Assert.Equal((S.Draft, c.AuthorRecord.Id, oldFos.Document.Id), (next.Document.Status, next.Document.AuthorId, next.BasedOn!.Id));
         var (before, after) = (JsonNode.Parse(oldFos.Payload.GetRawText())!, JsonNode.Parse(next.Payload.GetRawText())!);
-        foreach (var section in new[] { "task_bank", "exam_tickets", "evaluation_means", "current_control", "evaluation_scale", "passport" })
+        foreach (var section in new[] { "task_bank", "exam_tickets", "evaluation_means", "current_control", "evaluation_scale" })
             Assert.True(JsonNode.DeepEquals(before[section], after[section]), section);
+        Assert.True(JsonNode.DeepEquals(before["passport"]!["indicators"], after["passport"]!["indicators"]));
+        Assert.Null(after["passport"]!["pending_sections"]);
+        var previousRow = Assert.Single(before["passport"]!["sections"]!.AsArray())!;
+        var rows = after["passport"]!["sections"]!.AsArray();
+        var topics = after["linked_rpd"]!["sections"]!.AsArray();
+        Assert.Equal(topics.Count, rows.Count);
+        foreach (var topic in topics)
+        {
+            var row = Assert.Single(rows, r => JsonNode.DeepEquals(r!["section_number"], topic!["number"]))!;
+            Assert.True(JsonNode.DeepEquals(topic!["title"], row["section_title"]));
+            Assert.True(JsonNode.DeepEquals(topic["competence_codes"], row["competence_codes"]));
+            if (JsonNode.DeepEquals(previousRow["section_number"], row["section_number"]))
+                Assert.True(JsonNode.DeepEquals(previousRow["tasks"], row["tasks"]));
+            else
+                Assert.Empty(row["tasks"]!.AsArray());
+        }
+        Assert.Single(rows, r => r!["tasks"] is JsonArray { Count: > 0 });
         Assert.Equal(newRpd.Document.Id.ToString(), (string)after["linked_rpd"]!["rpd_document_id"]!);
         Assert.Equal(newRpd.Document.Version, (int)after["linked_rpd"]!["rpd_version"]!);
         Assert.Empty(next.BasedOn.NotTransferred);

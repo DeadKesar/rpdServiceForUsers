@@ -128,7 +128,7 @@ public static class FosBank
     private static IEnumerable<JsonArray> References(JsonObject payload)
     {
         if (payload[PassportSection] is not JsonObject passport) yield break;
-        foreach (var list in new[] { "sections", "indicators" })
+        foreach (var list in new[] { "sections", "pending_sections", "indicators" })
             foreach (var row in (passport[list] as JsonArray ?? []).OfType<JsonObject>())
                 if (row["tasks"] is JsonArray tasks) yield return tasks;
     }

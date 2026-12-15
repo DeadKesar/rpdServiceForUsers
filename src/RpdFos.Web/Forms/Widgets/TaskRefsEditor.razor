@@ -12,7 +12,7 @@
         <span class="badge border @(problem is null ? "text-bg-light" : "text-bg-danger") d-inline-flex align-items-center gap-1"
               title="@problem">
             @TaskRefChoices.Describe(references[index])
-            @if (!ReadOnly)
+            @if (!ReadOnly && (!Distribution || problem is not null))
             {
                 <button type="button" class="btn-close btn-close-sm ms-1" style="font-size:.6rem" aria-label="Убрать ссылку"
                         @onclick="() => Remove(index)"></button>
@@ -24,7 +24,11 @@
         <span class="small text-muted">заданий нет</span>
     }
 </div>
-@if (!ReadOnly)
+@if (!ReadOnly && Distribution)
+{
+    <FosAssignment Context="Context" Section="Owner" />
+}
+else if (!ReadOnly)
 {
     var groups = TaskRefChoices.Groups(Bank);
     List<int> numbers = group is null ? new List<int>() : TaskRefChoices.Numbers(Bank, group);
@@ -68,6 +72,7 @@
     [Parameter, EditorRequired] public JsonObject Owner { get; set; } = default!;
 
     [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public bool Distribution { get; set; }
 
     private string? group, error;
     private int? from, to;

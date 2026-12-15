@@ -1,0 +1,64 @@
+<div class="d-flex flex-wrap align-items-center gap-2">
+    <button type="button" class="btn btn-sm @(Selected is null ? "btn-primary" : "btn-outline-primary")"
+            @onclick="() => Select(null)">Все</button>
+    <label class="small">Номера
+        <input class="form-control form-control-sm" placeholder="1, 3–5, 8" value="@input" @oninput="Parse" />
+    </label>
+    <details class="small">
+        <summary>Выбрать по номерам (@Numbers.Count)</summary>
+        <div class="d-flex flex-wrap gap-1">
+            @foreach (var n in Numbers)
+            {
+                var active = Selected?.Contains(n) == true;
+                <button type="button" class="btn btn-sm @(active ? "btn-primary" : "btn-outline-secondary")"
+                        aria-pressed="@(active ? "true" : "false")" @onclick="() => Toggle(n)">@n</button>
+            }
+        </div>
+    </details>
+    @if (invalid)
+    {
+        <span class="field-missing-text">Проверьте номера и границы диапазона по списку доступных заданий.</span>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<int> Numbers { get; set; } = [];
+    [Parameter] public int[]? Selected { get; set; }
+    [Parameter] public EventCallback<int[]?> SelectedChanged { get; set; }
+
+    private string input = "";
+    private bool invalid;
+
+    private Task Toggle(int number)
+    {
+        var chosen = Selected?.ToHashSet() ?? [];
+        if (!chosen.Add(number)) chosen.Remove(number);
+        return Select(chosen.Order().ToArray());
+    }
+
+    private Task Select(int[]? numbers)
+    {
+        invalid = false;
+        input = numbers is null ? "" : string.Join(", ", numbers);
+        return SelectedChanged.InvokeAsync(numbers);
+    }
+
+    private Task Parse(ChangeEventArgs e)
+    {
+        input = e.Value?.ToString() ?? "";
+        var chosen = new SortedSet<int>();
+        invalid = false;
+        foreach (var part in input.Split(',', ';'))
+        {
+            var ends = part.Split('-', '–', '—');
+            if (ends.Length > 2 || !int.TryParse(ends[0], out var start) || !int.TryParse(ends[^1], out var end)
+                || end < start || !Numbers.Contains(start) || !Numbers.Contains(end))
+            {
+                invalid = input.Trim().Length > 0;
+                return SelectedChanged.InvokeAsync([]);
+            }
+            chosen.UnionWith(Numbers.Where(n => n >= start && n <= end));
+        }
+        return SelectedChanged.InvokeAsync(chosen.ToArray());
+    }
+}

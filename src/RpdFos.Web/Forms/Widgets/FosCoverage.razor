@@ -1,0 +1,65 @@
+@using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
+@{
+    var bank = Context.Payload["task_bank"] as JsonArray;
+    var assigned = FosDistribution.Assigned(Context.Payload);
+    var suggestions = FosDistribution.Suggestions(Context.Payload);
+    var rows = FosAssignments.Rows(Context.Payload).ToLookup(FosAssignments.Number);
+    var definite = suggestions.Where(s => s.Definite is int n && rows[n].Count() == 1).ToList();
+}
+<div class="border rounded p-2 mb-2 small">
+    <strong>Распределено по разделам (без повторов)</strong>
+    @foreach (var (kind, label) in Kinds)
+    {
+        var keys = (bank ?? []).OfType<JsonObject>().Where(b => b["kind"]?.ToString() == kind)
+            .Select(b => b["group"]?.ToString() ?? "").Distinct()
+            .SelectMany(group => TaskRefChoices.Numbers(bank, group).Select(n => new FosDistribution.TaskKey(group, n))).ToList();
+        var missing = keys.Where(k => !assigned.Contains(k)).ToList();
+        <div>
+            @label — @(keys.Count - missing.Count) из @keys.Count
+            @if (missing.Count > 0)
+            {
+                <span class="text-muted"> · Без раздела (@missing.Count):
+                    @string.Join("; ", missing.GroupBy(k => k.Group).SelectMany(g => FosDistribution.Collapse(g.Key, g.Select(k => k.Number))).Select(TaskRefChoices.Describe))
+                </span>
+            }
+        </div>
+    }
+    @if (!ReadOnly && suggestions.Count > 0)
+    {
+        <details class="mt-2">
+            <summary>Предложения по индикаторам · однозначных заданий @definite.Count из @suggestions.Count</summary>
+            @foreach (var s in suggestions)
+            {
+                <div>
+                    <b>@s.Task.Group, № @s.Task.Number</b> —
+                    @(definite.Contains(s) ? "к применению" : "выберите вручную"):
+                    @string.Join("; ", s.Options.Select(n => rows[n].FirstOrDefault() is { } row ? FosAssignments.Label(row) : $"раздел {n}"))
+                </div>
+            }
+            @if (definite.Count > 0)
+            {
+                <button type="button" class="btn btn-sm btn-outline-primary mt-1" @onclick="() => Accept(definite)">
+                    Принять однозначные по всему банку (@definite.Count)
+                </button>
+            }
+        </details>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public SchemaContext Context { get; set; } = default!;
+    [Parameter] public bool ReadOnly { get; set; }
+
+    private static readonly (string, string)[] Kinds = [("questions", "Вопросы"), ("tasks", "Практические задания"), ("tests", "Тесты")];
+
+    private void Accept(List<FosDistribution.Suggestion> definite)
+    {
+        foreach (var batch in definite.GroupBy(s => (s.Definite, s.Task.Group)))
+        {
+            var row = FosAssignments.Rows(Context.Payload).Single(r => FosAssignments.Number(r) == batch.Key.Definite);
+            row["tasks"] = FosDistribution.Change(Context.Payload, row, batch.Key.Group, batch.Select(s => s.Task.Number), true);
+        }
+        Context.Changed();
+    }
+}

@@ -223,6 +223,8 @@ public sealed class DocumentCreation(
 
         // Ввод автора основы — поверх предзаполненного для цели; что не перенесено, попадёт в аудит и в плашку редактора.
         IReadOnlyList<string> notTransferred = [];
+        var preparePassport = isFos && schema.TryGetProperty("$id", out var schemaId)
+            && schemaId.GetString() == FosPassportRows.SchemaId;
         if (basis is not null)
         {
             var source = await db.DocumentTemplates.IgnoreQueryFilters().Where(t => t.Id == basis.TemplateId)
@@ -231,9 +233,11 @@ public sealed class DocumentCreation(
             notTransferred = DocumentBasing.Transfer(payload, schema, JsonDocument.Parse(source.Schema).RootElement,
                 source.DefaultPayload is { } defaults ? JsonNode.Parse(defaults) : null,
                 basisPayload, facts, author.Id, hidden, registry.FindSchema).NotTransferred;
-            // ФОС: ссылки переносимого — на индикаторы и разделы РПД цели; чего в ней нет, убирается (B10).
+            // До адаптации отделяем спорные назначения, пока видны старые темы и номера.
+            if (preparePassport) FosPassportRows.Prepare(payload, basisPayload[FosSnapshot.LinkSection] ?? new JsonObject());
             if (isFos) notTransferred = [.. notTransferred, .. FosBasing.Adapt(payload, basisPayload[FosSnapshot.LinkSection])];
         }
+        else if (preparePassport) FosPassportRows.Prepare(payload);
 
         if (!isFos && schema.TryGetProperty("properties", out var fields) && fields.TryGetProperty("practical_classes", out _))
             PracticeHours.Apply(payload);

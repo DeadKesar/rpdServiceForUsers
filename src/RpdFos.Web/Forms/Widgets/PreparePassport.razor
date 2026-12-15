@@ -1,0 +1,31 @@
+@using System.Text.Json.Nodes
+@using RpdFos.Core.Documents
+
+@if (Missing())
+{
+    <button class="btn btn-sm btn-outline-primary mb-2" type="button" @onclick="Prepare">
+        Добавить недостающие разделы и индикаторы из РПД
+    </button>
+}
+
+@code {
+    [Parameter, EditorRequired] public SchemaContext Context { get; set; } = default!;
+
+    private bool Missing()
+    {
+        if (Context.Payload["linked_rpd"] is not JsonObject snapshot) return false;
+        var passport = Context.Payload["passport"] as JsonObject;
+        var sections = Rows(passport?["sections"]).Select(r => r["section_number"]?.ToString()).ToHashSet();
+        var codes = Rows(passport?["indicators"]).Select(r => r["indicator_code"]?.ToString()).ToHashSet();
+        return Rows(snapshot["sections"]).Any(r => !sections.Contains(r["number"]?.ToString()))
+            || Rows(snapshot["competences"]).SelectMany(c => Rows(c["indicators"])).Any(i => !codes.Contains(i["code"]?.ToString()));
+
+        static IEnumerable<JsonObject> Rows(JsonNode? value) => (value as JsonArray ?? []).OfType<JsonObject>();
+    }
+
+    private void Prepare()
+    {
+        FosPassportRows.Prepare(Context.Payload);
+        Context.Changed();
+    }
+}

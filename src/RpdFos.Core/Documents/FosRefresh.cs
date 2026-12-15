@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
 using RpdFos.Core.Data;
 using RpdFos.Core.Data.Entities;
 
@@ -20,9 +21,7 @@ public sealed record FosRefreshResult(FosRefreshProblem? Problem, string? Detail
 
 /// <summary>
 /// «Обновить из РПД» (этап 7, B3, решение 8): снимок наследуемых данных ФОС заменяется снимком по нынешнему содержимому РПД.
-/// Меняются только связь и список индикаторов; паспорт, оценочные средства, банк заданий и билеты остаются как есть — строки
-/// с индикаторами и разделами, которых в РПД больше нет, не удаляются, а их список называется в ответе: автор решает сам, а
-/// правила ФОС укажут на такие строки (B8). Версия РПД в связи и время снимка обновляются.
+/// Строки паспорта дополняются из нового снимка. Прежние назначения при смене темы ожидают решения автора.
 /// <para>
 /// Кто обновляет, решает вызывающий — автор ФОС в статусах правки и методист на проверке (<see cref="DocumentTransitions.CanRefreshFromRpd"/>).
 /// Правка — как любое изменение содержимого: снимок версии, история статусов (сохранённый черновик снова черновик), запись в
@@ -52,7 +51,12 @@ public sealed class FosRefresh(AppDbContext db, LinkedDocuments links, DocumentH
         var (was, _) = FosSnapshot.Taken(stored);
         var at = history.NextMoment();
         FosSnapshot.Apply(payload, rpd.Id, rpd.Version, at, fresh);
-        FosSnapshot.RenamePassportSections(payload, stored);
+        var schema = await db.DocumentTemplates.IgnoreQueryFilters().Where(t => t.Id == fos.TemplateId)
+            .Select(t => t.Schema).SingleAsync(ct);
+        if (JsonNode.Parse(schema)?["$id"]?.ToString() == FosPassportRows.SchemaId)
+            FosPassportRows.Prepare(payload, stored ?? new JsonObject());
+        else
+            FosSnapshot.RenamePassportSections(payload, stored);
 
         if (fos.Edit(payload.ToJsonString(Json)) is { } previous) history.StatusChanged(fos, previous, by);
         await history.SnapshotAsync(fos, by, VersionTriggers.AutoSave, ct);
@@ -68,7 +72,10 @@ public sealed class FosRefresh(AppDbContext db, LinkedDocuments links, DocumentH
                 ["removed_sections"] = Codes(changes.RemovedSections.Select(n => n.ToString()))
             }.ToJsonString(Json)
         });
-        return new(null, null, Notice(changes));
+        var notice = Notice(changes);
+        if (payload["passport"]?["pending_sections"] is JsonArray { Count: > 0 } pending)
+            notice += $" Проверьте прежние назначения в паспорте. Разделов для сопоставления — {pending.Count}.";
+        return new(null, null, notice);
     }
 
     /// <summary>«Данные РПД обновлены. Добавлены индикаторы: …. Исчезли из РПД: ….» — что изменилось и что проверить.</summary>

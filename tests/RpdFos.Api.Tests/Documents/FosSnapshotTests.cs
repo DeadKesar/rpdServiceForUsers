@@ -43,6 +43,49 @@ public class FosSnapshotTests
     private static JsonObject Take(string rpd = Rpd) => FosSnapshot.Take(JsonNode.Parse(rpd));
 
     [Fact]
+    public void Passport_prefill_is_repeatable_and_keeps_manual_indicators()
+    {
+        var fos = new JsonObject { ["linked_rpd"] = Take() };
+        FosPassportRows.Prepare(fos);
+        var passport = fos["passport"]!;
+        Assert.Equal(2, passport["sections"]!.AsArray().Count);
+        Assert.Equal("Введение, Основные понятия", (string?)passport["sections"]![0]!["section_title"]);
+        Assert.Equal("УК-1", (string?)passport["sections"]![0]!["competence_codes"]![0]);
+        Assert.Equal(3, passport["indicators"]!.AsArray().Count);
+        Assert.Equal(1, (int?)passport["indicators"]![0]!["rpd_section_numbers"]![0]);
+        passport["indicators"]![0]!["rpd_section_numbers"] = new JsonArray(2);
+        var manual = passport.DeepClone();
+        FosPassportRows.Prepare(fos);
+        Assert.True(JsonNode.DeepEquals(manual, passport));
+    }
+
+    [Fact]
+    public void Changed_and_renumbered_sections_wait_for_confirmation_even_after_another_refresh()
+    {
+        var fos = new JsonObject { ["linked_rpd"] = Take() };
+        FosPassportRows.Prepare(fos);
+        var passport = fos["passport"]!.AsObject();
+        foreach (var row in passport["sections"]!.AsArray())
+            row!["tasks"] = JsonNode.Parse("""[{"group":"Тесты","from":5,"to":5}]""");
+        var previous = fos["linked_rpd"];
+        fos["linked_rpd"] = Take(Rpd.Replace("Введение", "Практика").Replace("\"section_number\": 2", "\"section_number\": 3"));
+        FosPassportRows.Prepare(fos, previous);
+        FosPassportRows.Prepare(fos, fos["linked_rpd"]);
+        Assert.Equal([1, 3], passport["sections"]!.AsArray().Select(r => (int)r!["section_number"]!));
+        Assert.All(passport["sections"]!.AsArray(), r => Assert.Empty(r!["tasks"]!.AsArray()));
+        var pending = passport["pending_sections"]!.AsArray();
+        Assert.Equal(2, pending.Count);
+        Assert.Equal("Введение, Основные понятия", (string?)pending[0]!["section_title"]);
+        fos["task_bank"] = JsonNode.Parse("""[{"group":"Тесты","tasks":[{"number":5}]}]""");
+        Assert.Null(FosBank.Renumber(fos, "Тесты").Problem);
+        FosPassportRows.Resolve(passport, pending[1]!.AsObject(), 3);
+        FosPassportRows.Resolve(passport, pending[0]!.AsObject(), null);
+        Assert.Null(passport["pending_sections"]);
+        Assert.Empty(passport["sections"]![0]!["tasks"]!.AsArray());
+        Assert.Equal(1, (int?)passport["sections"]![1]!["tasks"]![0]!["from"]);
+    }
+
+    [Fact]
     public void Snapshot_has_competences_sections_and_attestation_in_the_shape_of_the_schema()
     {
         var expected = JsonNode.Parse("""
